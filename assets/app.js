@@ -253,6 +253,16 @@
       if (r.error) throw r.error;
     },
 
+    evaluateAssignment: async function (id, grade, note) {
+      if (DEMO) return;
+      var c = await sb();
+      var r = await c.from('assignments').update({
+        eval_grade: grade || null, eval_note: note || null,
+        evaluated_at: (grade || note) ? new Date().toISOString() : null
+      }).eq('id', id);
+      if (r.error) throw r.error;
+    },
+
     setAssignmentStatus: async function (id, status) {
       if (DEMO) return window.MockAPI.setAssignmentStatus(id, status);
       var c = await sb();
@@ -513,11 +523,10 @@
             '<div class="card-sub">اللي الطالب شايفه في حسابه.</div>' +
             (assigns.length ? '<div class="stack" style="gap:8px;margin-top:0">' + assigns.map(function (a) {
               return '<div class="assign' + (a.status === 'done' ? ' done' : '') + '">' +
-                '<div class="txt"><div class="t">' + esc(a.title) + '</div>' +
-                (a.details ? '<div class="d" style="white-space:pre-line">' + esc(a.details) + '</div>' : '') +
-                (a.due_date ? '<div class="d">التسليم: ' + fmtDate(a.due_date) + '</div>' : '') + '</div>' +
-                '<button class="btn btn-ghost btn-sm" data-act="toggle-assign" data-id="' + esc(a.id) + '" data-status="' + (a.status === 'done' ? 'open' : 'done') + '">' +
+                '<div class="txt">' + asgHtml(a) + '</div>' +
+                '<div class="asg-btns"><button class="btn btn-ghost btn-sm" data-act="toggle-assign" data-id="' + esc(a.id) + '" data-status="' + (a.status === 'done' ? 'open' : 'done') + '">' +
                   (a.status === 'done' ? 'إرجاع' : ICON.check + ' تم') + '</button>' +
+                '<button class="btn btn-gold btn-sm" data-act="eval-assign" data-id="' + esc(a.id) + '">' + (a.eval_grade || a.eval_note ? 'تعديل التقييم' : 'تقييم') + '</button></div>' +
               '</div>';
             }).join('') + '</div>' : '<div class="empty" style="padding:12px">مفيش واجبات.</div>') +
             '<button class="btn btn-ghost btn-block mt" data-act="new-assignment" data-id="' + esc(id) + '">' + ICON.plus + ' إضافة واجب</button>' +
@@ -580,9 +589,7 @@
           '<div class="card-sub">اللي الشيخ طلبه منك.</div>' +
           (assigns.length ? '<div class="stack" style="gap:8px;margin-top:0">' + assigns.map(function (a) {
             return '<div class="assign' + (a.status === 'done' ? ' done' : '') + '">' +
-              '<div class="txt"><div class="t">' + esc(a.title) + '</div>' +
-              (a.details ? '<div class="d" style="white-space:pre-line">' + esc(a.details) + '</div>' : '') +
-              (a.due_date ? '<div class="d">التسليم: ' + fmtDate(a.due_date) + '</div>' : '') + '</div>' +
+              '<div class="txt">' + asgHtml(a) + '</div>' +
               (a.status === 'done' ? '<span class="pill pill-ok">تم</span>' : '<span class="pill pill-gold">مطلوب</span>') +
             '</div>';
           }).join('') + '</div>' : '<div class="empty"><strong>مفيش واجب حاليًا</strong>الشيخ هيسند لك واجب بعد الجلسة القادمة إن شاء الله.</div>') +
@@ -691,6 +698,36 @@
     if (from) return 'آية ' + from;
     return '';
   }
+  var GRADES = ['ممتاز', 'جيد جدًا', 'جيد', 'مقبول', 'يحتاج إلى إعادة'];
+  function asgHtml(a) {
+    var lines = String(a.details || '').split('\n').map(function (l) { return l.trim(); }).filter(Boolean);
+    var rev = '';
+    if (a.kind === 'quran' && a.rev_surah && a.rev_from && a.rev_to) {
+      rev = 'سورة ' + surahName(a.rev_surah) + ': ' + rangeText(a.rev_from, a.rev_to);
+      lines = lines.filter(function (l) { return l.indexOf('المراجعة:') !== 0; });
+    }
+    var h = '<div class="asg-new">' + (a.kind === 'quran' ? '<span class="asg-lbl">الحفظ الجديد</span>' : '') +
+      '<div class="asg-t">' + esc(a.title) + '</div></div>';
+    if (rev) h += '<div class="asg-rev"><span class="asg-lbl asg-lbl-rev">المراجعة</span><div class="asg-rt">' + esc(rev) + '</div></div>';
+    if (lines.length) h += '<div class="d" style="white-space:pre-line">' + esc(lines.join('\n')) + '</div>';
+    if (a.due_date) h += '<div class="d">التسليم: ' + fmtDate(a.due_date) + '</div>';
+    if (a.eval_grade || a.eval_note) {
+      h += '<div class="asg-eval"><div class="asg-eh">تقييم الشيخ' + (a.eval_grade ? ': <b>' + esc(a.eval_grade) + '</b>' : '') + '</div>' +
+        (a.eval_note ? '<div class="asg-en">' + esc(a.eval_note) + '</div>' : '') + '</div>';
+    }
+    return h;
+  }
+  function evalModal(a) {
+    return modalHead('تقييم الواجب') +
+      '<form data-form="eval" data-id="' + esc(a.id) + '">' +
+        '<div class="hint" style="margin-bottom:8px">' + esc(a.title) + '</div>' +
+        '<div class="field"><label for="e-grade">التقدير</label><select class="select" id="e-grade" name="eval_grade"><option value="">بدون تقدير</option>' +
+          GRADES.map(function (g) { return '<option' + (a.eval_grade === g ? ' selected' : '') + '>' + g + '</option>'; }).join('') + '</select></div>' +
+        '<div class="field"><label for="e-note">ملاحظة الشيخ</label><textarea class="textarea" id="e-note" name="eval_note" maxlength="1000" placeholder="تظهر للطالب في واجبه">' + esc(a.eval_note || '') + '</textarea></div>' +
+        '<div class="modal-actions"><button class="btn btn-primary" type="submit">حفظ التقييم</button>' +
+        '<button class="btn btn-ghost" type="button" data-act="close-modal">إلغاء</button></div>' +
+      '</form>';
+  }
   function assignmentModal(studentId) {
     var opts = S.students.map(function (s) {
       return '<option value="' + esc(s.id) + '"' + (s.id === studentId ? ' selected' : '') + '>' + esc(s.full_name) + '</option>';
@@ -719,7 +756,7 @@
           '<div class="field"><label for="a-mt">إلى</label><input class="input" id="a-mt" name="matn_to" placeholder="مثال: ١٠"></div></div>' +
         '</div>' +
         '<div data-sec="free" hidden><div class="field"><label for="a-title">الواجب</label><input class="input" id="a-title" name="title" placeholder="مثال: حفظ سورة الملك ١-١٥"></div></div>' +
-        '<div class="field"><label for="a-details">تفاصيل<textarea class="textarea" id="a-details" name="details" placeholder="اختياري"></textarea></div>' +
+        '<div class="field"><label for="a-details">تفاصيل</label><textarea class="textarea" id="a-details" name="details" placeholder="اختياري"></textarea></div>' +
         '<div class="field"><label for="a-due">تاريخ التسليم</label><input class="input" id="a-due" name="due_date" type="date"></div>' +
         '<div class="modal-actions"><button class="btn btn-primary" type="submit">إضافة</button>' +
         '<button class="btn btn-ghost" type="button" data-act="close-modal">إلغاء</button></div>' +
@@ -783,6 +820,11 @@
         openModal(assignmentModal(el.getAttribute('data-id'))); return;
       }
       if (act === 'del-matn') { await API.deleteMatn(el.getAttribute('data-id')); S.matns = await API.matnList(); toast('تم حذف المتن من القائمة'); return; }
+      if (act === 'eval-assign') {
+        var ea = S.assignments.filter(function (x) { return x.id === el.getAttribute('data-id'); })[0];
+        if (ea) openModal(evalModal(ea));
+        return;
+      }
       if (act === 'toggle-assign') {
         await API.setAssignmentStatus(el.getAttribute('data-id'), el.getAttribute('data-status'));
         await refresh(); return;
@@ -930,6 +972,10 @@
         await API.createAssignment(A);
         if (kind === 'matn' && fd.get('save_matn')) { try { await API.saveMatn(A.matn_name); } catch (e2) {} }
         closeModal(); await refresh(); toast('تمت إضافة الواجب'); return;
+      }
+      if (kind === 'eval') {
+        await API.evaluateAssignment(form.getAttribute('data-id'), String(fd.get('eval_grade') || ''), String(fd.get('eval_note') || '').trim());
+        closeModal(); await refresh(); toast('تم حفظ التقييم'); return;
       }
       if (kind === 'notes') {
         await API.updateStudent(form.getAttribute('data-id'), { notes: String(fd.get('notes') || '').trim() });
