@@ -1,0 +1,841 @@
+/* =====================================================================
+   حلقة حفظ الوحيين — منطق المنصة
+   HTML/CSS/JS بسيط بدون build step. يشتغل بوضع تجربة أو بـ Supabase.
+   ===================================================================== */
+(function () {
+  'use strict';
+
+  var CFG = window.HALQAH_CONFIG || {};
+  var DEMO = !CFG.SUPABASE_URL || !CFG.SUPABASE_ANON_KEY;
+  var SB = null;
+  var app = document.getElementById('app');
+  var modalRoot = document.getElementById('modal-root');
+  var toastEl = document.getElementById('toast');
+
+  var S = {
+    me: null,
+    students: [],
+    sessions: [],
+    assignments: [],
+    ready: false,
+    busy: false,
+    err: '',
+    authTab: 'teacher',
+    authMode: 'signin',
+    route: { name: 'home', id: null },
+    q: ''
+  };
+
+  /* ---------------- أدوات مساعدة ---------------- */
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+    });
+  }
+  function todayISO() { return new Date().toISOString().slice(0, 10); }
+  function fmtDate(d) {
+    if (!d) return '—';
+    var dt = new Date(String(d).slice(0, 10) + 'T00:00:00');
+    if (isNaN(dt)) return '—';
+    return dt.toLocaleDateString('ar-EG-u-nu-latn', { day: 'numeric', month: 'long' });
+  }
+  function daysBetween(a, b) { return Math.round((b - a) / 86400000); }
+  function initial(name) { return (String(name || '؟').trim()[0] || '؟'); }
+  function toast(msg) {
+    toastEl.textContent = msg;
+    toastEl.hidden = false;
+    clearTimeout(toast._t);
+    toast._t = setTimeout(function () { toastEl.hidden = true; }, 2600);
+  }
+  function attendancePill(a) {
+    if (a === 'absent') return '<span class="pill pill-red">غائب</span>';
+    if (a === 'excused') return '<span class="pill pill-gold">بعذر</span>';
+    return '<span class="pill pill-ok">حاضر</span>';
+  }
+  function openModal(html) {
+    modalRoot.innerHTML = '<div class="modal-backdrop" data-act="close-modal"><div class="modal" role="dialog" aria-modal="true">' + html + '</div></div>';
+    var first = modalRoot.querySelector('input,select,textarea');
+    if (first) first.focus();
+  }
+  function closeModal() { modalRoot.innerHTML = ''; }
+
+  /* ---------------- طبقة البيانات ---------------- */
+  function loadSupabaseScript() {
+    return new Promise(function (resolve, reject) {
+      if (window.supabase) return resolve(window.supabase);
+      var s = document.createElement('script');
+      s.src = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js';
+      s.onload = function () { resolve(window.supabase); };
+      s.onerror = function () { reject(new Error('تعذر تحميل مكتبة Supabase. اتأكد من الاتصال بالإنترنت.')); };
+      document.head.appendChild(s);
+    });
+  }
+  async function sb() {
+    if (SB) return SB;
+    var lib = await loadSupabaseScript();
+    SB = lib.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY);
+    return SB;
+  }
+  function arErr(e) {
+    var m = (e && e.message) || 'حصل خطأ غير متوقع.';
+    if (/Invalid login credentials/i.test(m)) return 'البريد أو كلمة المرور غير صحيحة.';
+    if (/User already registered/i.test(m)) return 'البريد ده مسجل بالفعل، جرّب تسجيل الدخول.';
+    if (/Password should be at least/i.test(m)) return 'كلمة المرور قصيرة، لازم ٦ حروف على الأقل.';
+    if (/Email not confirmed/i.test(m)) return 'لازم تأكيد البريد أولاً.';
+    if (/duplicate key/i.test(m)) return 'الكود مستخدم بالفعل، جرّب تاني.';
+    if (/Failed to fetch|NetworkError/i.test(m)) return 'مش قادر أوصل للسيرفر. اتأكد من الاتصال.';
+    return m;
+  }
+
+  var API = {
+    isDemo: function () { return DEMO; },
+
+    me: async function () {
+      if (DEMO) return window.MockAPI.currentUser();
+      var c = await sb();
+      var res = await c.auth.getUser();
+      var user = res.data && res.data.user;
+      if (!user) return null;
+      var p = await c.from('profiles').select('*').eq('id', user.id).maybeSingle();
+      if (p.error) throw p.error;
+      if (!p.data) return null;
+      var me = { id: user.id, email: user.email, role: p.data.role, full_name: p.data.full_name, phone: p.data.phone };
+      if (me.role === 'student') {
+        var st = await c.from('students').select('*').eq('user_id', user.id).maybeSingle();
+        if (st.data) { me.student_id = st.data.id; me.join_code = st.data.join_code; }
+      }
+      return me;
+    },
+
+    signIn: async function (email, password) {
+      if (DEMO) return window.MockAPI.signIn(email, password);
+      var c = await sb();
+      var r = await c.auth.signInWithPassword({ email: email, password: password });
+      if (r.error) throw r.error;
+      return API.me();
+    },
+
+    signUp: async function (d) {
+      if (DEMO) throw new Error('وضع التجربة لا ينشئ حسابات. املأ بيانات Supabase في config.js الأول.');
+      var c = await sb();
+      var r = await c.auth.signUp({
+        email: d.email, password: d.password,
+        options: { data: { role: d.role, full_name: d.full_name, phone: d.phone || '' } }
+      });
+      if (r.error) throw r.error;
+      if (!r.data.session) return { needsConfirm: true };
+      if (d.role === 'student' && d.join_code) {
+        var j = await c.rpc('join_halaqa', { p_code: d.join_code });
+        if (j.error) throw j.error;
+        if (!j.data) return { badCode: true };
+      }
+      return await API.me();
+    },
+
+    joinCode: async function (code) {
+      var c = await sb();
+      var j = await c.rpc('join_halaqa', { p_code: code });
+      if (j.error) throw j.error;
+      return j.data;
+    },
+
+    signOut: async function () {
+      if (DEMO) { window.MockAPI.signOut(); return; }
+      var c = await sb();
+      await c.auth.signOut();
+    },
+
+    students: async function () {
+      if (DEMO) return window.MockAPI.listStudents();
+      var c = await sb();
+      var r = await c.from('students').select('*').eq('archived', false).order('full_name');
+      if (r.error) throw r.error;
+      return r.data;
+    },
+
+    createStudent: async function (d) {
+      if (DEMO) return window.MockAPI.createStudent(d);
+      var c = await sb();
+      var r = await c.from('students').insert({
+        full_name: d.full_name, phone: d.phone || '', level: d.level || 'مبتدئ', notes: d.notes || ''
+      }).select().single();
+      if (r.error) throw r.error;
+      return r.data;
+    },
+
+    updateStudent: async function (id, patch) {
+      if (DEMO) return window.MockAPI.updateStudent(id, patch);
+      var c = await sb();
+      var r = await c.from('students').update(patch).eq('id', id).select().single();
+      if (r.error) throw r.error;
+      return r.data;
+    },
+
+    deleteStudent: async function (id) {
+      if (DEMO) return window.MockAPI.deleteStudent(id);
+      var c = await sb();
+      var r = await c.from('students').delete().eq('id', id);
+      if (r.error) throw r.error;
+    },
+
+    sessions: async function (studentId) {
+      if (DEMO) return window.MockAPI.listSessions(studentId);
+      var c = await sb();
+      var q = c.from('sessions').select('*').order('session_date', { ascending: false }).order('created_at', { ascending: false }).limit(400);
+      if (studentId) q = q.eq('student_id', studentId);
+      var r = await q;
+      if (r.error) throw r.error;
+      return r.data;
+    },
+
+    createSession: async function (d) {
+      if (DEMO) return window.MockAPI.createSession(d);
+      var c = await sb();
+      var r = await c.from('sessions').insert({
+        student_id: d.student_id, session_date: d.session_date || todayISO(),
+        attendance: d.attendance || 'present', new_memorization: d.new_memorization || '',
+        revision: d.revision || '', notes: d.notes || ''
+      }).select().single();
+      if (r.error) throw r.error;
+      return r.data;
+    },
+
+    assignments: async function (studentId) {
+      if (DEMO) return window.MockAPI.listAssignments(studentId);
+      var c = await sb();
+      var q = c.from('assignments').select('*').order('created_at', { ascending: false }).limit(300);
+      if (studentId) q = q.eq('student_id', studentId);
+      var r = await q;
+      if (r.error) throw r.error;
+      return r.data;
+    },
+
+    createAssignment: async function (d) {
+      if (DEMO) return window.MockAPI.createAssignment(d);
+      var c = await sb();
+      var r = await c.from('assignments').insert({
+        student_id: d.student_id, title: d.title, details: d.details || '', due_date: d.due_date || null
+      }).select().single();
+      if (r.error) throw r.error;
+      return r.data;
+    },
+
+    setAssignmentStatus: async function (id, status) {
+      if (DEMO) return window.MockAPI.setAssignmentStatus(id, status);
+      var c = await sb();
+      var r = await c.from('assignments').update({ status: status }).eq('id', id);
+      if (r.error) throw r.error;
+    }
+  };
+
+  /* ---------------- أيقونات ---------------- */
+  var ICON = {
+    book: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 7.2C10.3 5.9 8.3 5.3 5.5 5.3v13.2c2.8 0 4.8.6 6.5 1.9 1.7-1.3 3.7-1.9 6.5-1.9V5.3c-2.8 0-4.8.6-6.5 1.9z"/><path d="M12 7.2v13.2"/></svg>',
+    teacher: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l9 4.5-9 4.5-9-4.5z"/><path d="M7 10v5c0 1.5 2.2 3 5 3s5-1.5 5-3v-5"/></svg>',
+    student: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.4"/><path d="M5 20c0-3.5 3.1-5.5 7-5.5s7 2 7 5.5"/></svg>',
+    plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+    search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>',
+    close: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+    back: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg>',
+    users: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.2"/><path d="M2.5 19c0-3.3 2.9-5.2 6.5-5.2s6.5 1.9 6.5 5.2"/><path d="M16 5.2A3.2 3.2 0 0 1 16 11"/><path d="M17.5 14.2c2.5.5 4 2.1 4 4.8"/></svg>',
+    logout: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 12H4"/><path d="M8 8l-4 4 4 4"/><path d="M12 4h6a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/></svg>',
+    calendar: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="16" rx="3"/><path d="M8 3v4M16 3v4M3.5 10h17"/></svg>',
+    check: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l5 5 11-11"/></svg>',
+    edit: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4l10-10a2.8 2.8 0 0 0-4-4L4 16z"/></svg>'
+  };
+
+  /* ---------------- شاشة الدخول ---------------- */
+  function authView() {
+    var tab = S.authTab, signup = S.authMode === 'signup';
+    var isTeacher = tab === 'teacher';
+    var title = signup ? (isTeacher ? 'حساب شيخ جديد' : 'حساب طالب جديد') : (isTeacher ? 'دخول الشيخ' : 'دخول الطالب');
+    var sub = signup
+      ? (isTeacher ? 'أنشئ حسابك عشان تبدأ تضيف طلابك وتتابع الحلقة.' : 'أدخل كود الحلقة اللي ادّاه لك الشيخ عشان تربط حسابك بحلقتك.')
+      : (isTeacher ? 'لوحة متابعة الحلقة وإسناد الواجبات.' : 'شوف واجبك وسجل متابعتك وملاحظات الشيخ.');
+
+    return '' +
+      '<div class="auth">' +
+        '<div class="auth-brand">' +
+          '<div class="brand-mark">' + ICON.book + '</div>' +
+          '<h1>حفظ الوحيين</h1>' +
+          '<div class="tagline">' + esc(CFG.ACADEMY_NAME) + ' • ' + esc(CFG.HALQA_NAME) + '</div>' +
+          '<div class="motto">﴿ خَيْرُكُمْ مَنْ تَعَلَّمَ الْقُرْآنَ وَعَلَّمَهُ ﴾</div>' +
+        '</div>' +
+        '<div class="auth-card"><div class="card">' +
+          '<div class="tabs" role="tablist">' +
+            '<button type="button" role="tab" data-act="auth-tab" data-tab="teacher" aria-selected="' + (isTeacher ? 'true' : 'false') + '">' + ICON.teacher + ' دخول الشيخ</button>' +
+            '<button type="button" role="tab" data-act="auth-tab" data-tab="student" aria-selected="' + (isTeacher ? 'false' : 'true') + '">' + ICON.student + ' دخول الطالب</button>' +
+          '</div>' +
+          '<h2>' + title + '</h2>' +
+          '<p class="card-sub">' + sub + '</p>' +
+          (S.err ? '<div class="alert alert-error" style="margin-bottom:12px">' + esc(S.err) + '</div>' : '') +
+          '<form data-form="auth" novalidate>' +
+            (signup ? '<div class="field"><label for="f-name">الاسم</label><input class="input" id="f-name" name="full_name" autocomplete="name" placeholder="' + (isTeacher ? 'الشيخ بلال السيد' : 'اسمك الكامل') + '" required></div>' : '') +
+            '<div class="field"><label for="f-email">البريد الإلكتروني</label><input class="input" id="f-email" name="email" type="email" dir="ltr" autocomplete="email" placeholder="name@example.com" required></div>' +
+            '<div class="field"><label for="f-pass">كلمة المرور</label><input class="input" id="f-pass" name="password" type="password" autocomplete="' + (signup ? 'new-password' : 'current-password') + '" placeholder="••••••" required>' +
+              (signup ? '<div class="hint">٦ حروف على الأقل.</div>' : '') + '</div>' +
+            (signup && !isTeacher ? '<div class="field"><label for="f-code">كود الحلقة</label><input class="input" id="f-code" name="join_code" dir="ltr" placeholder="ABC123" required><div class="hint">الكود بيجي من الشيخ، وهو ٦ حروف وأرقام.</div></div>' : '') +
+            (signup && isTeacher ? '<div class="field"><label for="f-phone">رقم الموبايل (اختياري)</label><input class="input" id="f-phone" name="phone" dir="ltr" inputmode="tel" placeholder="01xxxxxxxxx"></div>' : '') +
+            '<button class="btn btn-primary btn-block" type="submit"' + (S.busy ? ' disabled' : '') + '>' + (S.busy ? '<span class="spin"></span>' : '') + (signup ? 'إنشاء الحساب' : 'دخول') + '</button>' +
+          '</form>' +
+          '<div class="switch-line">' +
+            (signup ? 'عندك حساب؟ ' : 'لسه معندك حساب؟ ') +
+            '<button class="link-btn" type="button" data-act="auth-mode" data-mode="' + (signup ? 'signin' : 'signup') + '">' + (signup ? 'تسجيل الدخول' : 'إنشاء حساب') + '</button>' +
+          '</div>' +
+          (DEMO ? '<div class="demo-box">' +
+            '<p>وضع التجربة: البيانات على الجهاز نفسه ومش حقيقية. عشان تحولها لبيانات حقيقية املأ config.js.</p>' +
+            '<div class="row">' +
+              '<button class="btn btn-ghost btn-sm" type="button" data-act="demo-login" data-role="teacher">تجربة كشيخ</button>' +
+              '<button class="btn btn-ghost btn-sm" type="button" data-act="demo-login" data-role="student">تجربة كطالب</button>' +
+            '</div>' +
+          '</div>' : '') +
+        '</div></div>' +
+        '<div class="auth-foot">وَمَا تَوْفِيقِي إِلَّا بِاللَّهِ</div>' +
+      '</div>';
+  }
+
+  /* ---------------- حسابات المتابعة ---------------- */
+  function sinceDays(d) {
+    var dt = new Date(String(d).slice(0, 10) + 'T00:00:00');
+    if (isNaN(dt)) return 9999;
+    return Math.floor((Date.now() - dt.getTime()) / 86400000);
+  }
+  function statsFor(id) {
+    var all = S.sessions.filter(function (s) { return s.student_id === id; });
+    var present = all.filter(function (s) { return s.attendance === 'present'; }).length;
+    var absent = all.filter(function (s) { return s.attendance === 'absent'; }).length;
+    var week = all.filter(function (s) { return sinceDays(s.session_date) <= 6; });
+    return {
+      total: all.length,
+      present: present,
+      absent: absent,
+      week: week.length,
+      weekAbsent: week.filter(function (s) { return s.attendance === 'absent'; }).length,
+      rate: all.length ? Math.round((present / all.length) * 100) : 0,
+      last: all[0] || null
+    };
+  }
+  function teacherStats() {
+    var t = { students: S.students.length, weekSessions: 0, weekAbsent: 0, presentToday: 0 };
+    S.sessions.forEach(function (s) {
+      if (sinceDays(s.session_date) <= 6) {
+        t.weekSessions++;
+        if (s.attendance === 'absent') t.weekAbsent++;
+      }
+      if (sinceDays(s.session_date) === 0 && s.attendance === 'present') t.presentToday++;
+    });
+    return t;
+  }
+
+  /* ---------------- لوحة الشيخ ---------------- */
+  function studentCard(st) {
+    var m = statsFor(st.id);
+    var lastAtt = m.last ? attendancePill(m.last.attendance) : '<span class="pill pill-muted">لسه مفيش جلسات</span>';
+    return '' +
+      '<article class="student-card" data-act="open-student" data-id="' + esc(st.id) + '">' +
+        '<div class="head">' +
+          '<div class="initial">' + esc(initial(st.full_name)) + '</div>' +
+          '<div class="who">' +
+            '<div class="name">' + esc(st.full_name) + '</div>' +
+            '<div class="meta">' + esc(st.level || 'مبتدئ') + (st.phone ? ' • ' + esc(st.phone) : '') + '</div>' +
+          '</div>' +
+          lastAtt +
+        '</div>' +
+        '<div class="chips">' +
+          (m.last && m.last.new_memorization ? '<span class="chip chip-gold">حفظ: ' + esc(m.last.new_memorization) + '</span>' : '<span class="chip chip-muted">مفيش حفظ مسجل</span>') +
+          (m.last && m.last.revision ? '<span class="chip">مراجعة: ' + esc(m.last.revision) + '</span>' : '') +
+        '</div>' +
+        '<div class="bar-line"><span>' + (m.total ? 'حضور ' + m.rate + '٪' : 'مفيش سجل') + '</span><span>' + (m.total ? m.total + ' جلسة' : '') + '</span></div>' +
+        '<div class="bar"><i style="width:' + m.rate + '%"></i></div>' +
+      '</article>';
+  }
+
+  function weeklySummary() {
+    var rows = S.students.map(function (st) {
+      var m = statsFor(st.id);
+      var weekLast = S.sessions.filter(function (s) {
+        return s.student_id === st.id && sinceDays(s.session_date) <= 6 && s.attendance === 'present';
+      })[0];
+      return { st: st, m: m, last: weekLast };
+    });
+    if (!rows.length) return '';
+    return '<div class="card mt">' +
+      '<div class="card-title">' + ICON.calendar + ' ملخص الأسبوع</div>' +
+      '<div class="card-sub">آخر ٧ أيام: عدد الجلسات والغياب وآخر حفظ لكل طالب.</div>' +
+      '<ul class="list-clean list-2">' +
+        rows.map(function (r) {
+          return '<li>' +
+            '<span class="k">' + esc(r.st.full_name) + '</span>' +
+            '<span class="v">' +
+              (r.m.week ? r.m.week + ' جلسة' : 'بدون جلسات') +
+              (r.m.weekAbsent ? ' • ' + r.m.weekAbsent + ' غياب' : '') +
+            '</span>' +
+          '</li>';
+        }).join('') +
+      '</ul></div>';
+  }
+
+  function teacherView() {
+    var t = teacherStats();
+    var q = (S.q || '').trim();
+    var list = S.students.filter(function (st) {
+      return !q || st.full_name.indexOf(q) > -1 || (st.phone || '').indexOf(q) > -1;
+    });
+
+    return '' +
+      '<header class="topbar"><div class="topbar-inner">' +
+        '<div class="topbar-top">' +
+          '<div class="avatar">' + esc(initial(S.me.full_name)) + '</div>' +
+          '<div style="flex:1;min-width:0">' +
+            '<h1>' + esc(S.me.full_name || CFG.SHEIKH_NAME) + '</h1>' +
+            '<div class="sub">' + esc(CFG.ACADEMY_NAME) + ' • ' + esc(CFG.HALQA_NAME) + '</div>' +
+          '</div>' +
+          '<button class="btn btn-ghost btn-sm" data-act="logout" title="خروج">' + ICON.logout + '</button>' +
+        '</div>' +
+        '<div class="topbar-actions">' +
+          '<button class="btn btn-gold" data-act="new-student">' + ICON.plus + ' إضافة طالب</button>' +
+          '<button class="btn btn-ghost" data-act="new-session">' + ICON.calendar + ' تسجيل جلسة</button>' +
+        '</div>' +
+      '</div></header>' +
+
+      (DEMO ? '<div class="alert mt" style="margin-top:12px">وضع التجربة — البيانات دي وهمية ومحفوظة على المتصفح ده بس.</div>' : '') +
+
+      '<div class="stats">' +
+        '<div class="stat"><div class="k">عدد الطلاب</div><div class="v">' + t.students + '</div></div>' +
+        '<div class="stat"><div class="k">جلسات هذا الأسبوع</div><div class="v">' + t.weekSessions + '</div></div>' +
+        '<div class="stat"><div class="k">غياب هذا الأسبوع</div><div class="v">' + t.weekAbsent + '</div></div>' +
+        '<div class="stat"><div class="k">حضروا اليوم</div><div class="v">' + t.presentToday + ' <small>/ ' + t.students + '</small></div></div>' +
+      '</div>' +
+
+      '<div class="section-head"><h2>' + ICON.users + ' طلاب الحلقة</h2><span class="count">' + S.students.length + ' طالب</span></div>' +
+      '<div class="search-wrap">' + ICON.search + '<input class="input" id="search" data-act="search" placeholder="ابحث بالاسم أو رقم الموبايل" value="' + esc(q) + '"></div>' +
+      (list.length
+        ? '<div class="students">' + list.map(studentCard).join('') + '</div>'
+        : '<div class="card"><div class="empty"><strong>' + (S.students.length ? 'مفيش نتائج للبحث' : 'لسه مفيش طلاب') + '</strong>' + (S.students.length ? 'جرّب اسم تاني.' : 'ابدأ بإضافة أول طالب في الحلقة.') + '</div></div>') +
+
+      weeklySummary() +
+      (DEMO ? '<div class="center small muted mt">وضع التجربة • <button class="link-btn" data-act="reset-demo">إعادة تعيين البيانات التجريبية</button></div>' : '');
+  }
+
+  /* ---------------- ملف الطالب (عند الشيخ) ---------------- */
+  function detailView(id) {
+    var st = S.students.filter(function (s) { return s.id === id; })[0];
+    if (!st) {
+      return '<div class="card"><div class="empty"><strong>الطالب مش موجود</strong>يمكن يكون اتحذف. ارجع لقائمة الطلاب.</div>' +
+        '<button class="btn btn-ghost btn-block" data-act="back">رجوع</button></div>';
+    }
+    var m = statsFor(id);
+    var sessions = S.sessions.filter(function (s) { return s.student_id === id; });
+    var assigns = S.assignments.filter(function (a) { return a.student_id === id; });
+    var openAssigns = assigns.filter(function (a) { return a.status !== 'done'; });
+
+    return '' +
+      '<button class="btn btn-ghost btn-sm" data-act="back" style="margin-bottom:12px">' + ICON.back + ' رجوع للطلاب</button>' +
+
+      '<div class="detail-head">' +
+        '<div class="avatar">' + esc(initial(st.full_name)) + '</div>' +
+        '<div class="who">' +
+          '<div class="name">' + esc(st.full_name) + '</div>' +
+          '<div class="meta">' + esc(st.level || 'مبتدئ') + (st.phone ? ' • ' + esc(st.phone) : '') + (st.email ? ' • ' + esc(st.email) : '') + '</div>' +
+        '</div>' +
+        '<div class="actions">' +
+          '<button class="btn btn-primary btn-sm" data-act="new-session" data-id="' + esc(id) + '">' + ICON.calendar + ' تسجيل جلسة</button>' +
+          '<button class="btn btn-ghost btn-sm" data-act="edit-student" data-id="' + esc(id) + '">' + ICON.edit + ' تعديل</button>' +
+        '</div>' +
+      '</div>' +
+
+      '<div class="stats">' +
+        '<div class="stat"><div class="k">عدد الجلسات</div><div class="v">' + m.total + '</div></div>' +
+        '<div class="stat"><div class="k">نسبة الحضور</div><div class="v">' + (m.total ? m.rate + '٪' : '—') + '</div></div>' +
+        '<div class="stat"><div class="k">غياب</div><div class="v">' + m.absent + '</div></div>' +
+        '<div class="stat"><div class="k">واجبات مفتوحة</div><div class="v">' + openAssigns.length + '</div></div>' +
+      '</div>' +
+
+      '<div class="detail-grid">' +
+        '<div class="card">' +
+          '<div class="card-title">' + ICON.calendar + ' سجل الجلسات</div>' +
+          '<div class="card-sub">الحفظ الجديد والمراجعة والغياب، الأحدث الأول.</div>' +
+          (sessions.length ? '<div class="timeline">' + sessions.map(function (s) {
+            return '<div class="tl-item">' +
+              '<div class="tl-top"><span class="tl-date">' + fmtDate(s.session_date) + '</span>' + attendancePill(s.attendance) + '</div>' +
+              (s.new_memorization ? '<div class="tl-row"><b>الحفظ الجديد:</b><span>' + esc(s.new_memorization) + '</span></div>' : '') +
+              (s.revision ? '<div class="tl-row"><b>المراجعة:</b><span>' + esc(s.revision) + '</span></div>' : '') +
+              (s.notes ? '<div class="tl-note">' + esc(s.notes) + '</div>' : '') +
+            '</div>';
+          }).join('') + '</div>' : '<div class="empty"><strong>لسه مفيش جلسات</strong>سجّل أول جلسة للطالب.</div>') +
+        '</div>' +
+
+        '<div class="stack">' +
+          '<div class="card">' +
+            '<div class="card-title">كود دخول الطالب</div>' +
+            '<div class="card-sub">ابعته للطالب عشان ينشئ حسابه ويربطه بحلقتك.</div>' +
+            '<div class="code-box"><span>' + esc(st.join_code || '—') + '</span>' +
+              '<button type="button" data-act="copy-code" data-code="' + esc(st.join_code || '') + '">نسخ</button></div>' +
+            (st.user_id ? '<div class="pill pill-ok" style="margin-top:10px">الحساب متفعّل</div>' : '<div class="pill pill-muted" style="margin-top:10px">الطالب لسه ما فعّلش حسابه</div>') +
+          '</div>' +
+
+          '<div class="card">' +
+            '<div class="card-title">الواجبات</div>' +
+            '<div class="card-sub">اللي الطالب شايفه في حسابه.</div>' +
+            (assigns.length ? '<div class="stack" style="gap:8px;margin-top:0">' + assigns.map(function (a) {
+              return '<div class="assign' + (a.status === 'done' ? ' done' : '') + '">' +
+                '<div class="txt"><div class="t">' + esc(a.title) + '</div>' +
+                (a.details ? '<div class="d">' + esc(a.details) + '</div>' : '') +
+                (a.due_date ? '<div class="d">التسليم: ' + fmtDate(a.due_date) + '</div>' : '') + '</div>' +
+                '<button class="btn btn-ghost btn-sm" data-act="toggle-assign" data-id="' + esc(a.id) + '" data-status="' + (a.status === 'done' ? 'open' : 'done') + '">' +
+                  (a.status === 'done' ? 'إرجاع' : ICON.check + ' تم') + '</button>' +
+              '</div>';
+            }).join('') + '</div>' : '<div class="empty" style="padding:12px">مفيش واجبات.</div>') +
+            '<button class="btn btn-ghost btn-block mt" data-act="new-assignment" data-id="' + esc(id) + '">' + ICON.plus + ' إضافة واجب</button>' +
+          '</div>' +
+
+          '<div class="card">' +
+            '<div class="card-title">ملاحظات عامة</div>' +
+            '<form data-form="notes" data-id="' + esc(id) + '">' +
+              '<textarea class="textarea" name="notes" placeholder="ملاحظات عن مستوى الطالب...">' + esc(st.notes || '') + '</textarea>' +
+              '<button class="btn btn-ghost btn-block mt" type="submit">حفظ الملاحظات</button>' +
+            '</form>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+  }
+
+  /* ---------------- شاشة الطالب ---------------- */
+  function studentView() {
+    var st = S.students.filter(function (s) { return s.id === S.me.student_id; })[0] || null;
+    if (!st) {
+      return '<div class="card"><div class="empty"><strong>حسابك لسه مش مربوط بحلقة</strong>' +
+        'ادخل كود الحلقة اللي ادّاه لك الشيخ عشان تشوف واجباتك وسجلك.</div>' +
+        '<form data-form="join"><div class="field"><label for="j-code">كود الحلقة</label>' +
+        '<input class="input" id="j-code" name="join_code" dir="ltr" placeholder="ABC123" required></div>' +
+        '<button class="btn btn-primary btn-block" type="submit">ربط الحساب</button></form>' +
+        (S.err ? '<div class="alert alert-error" style="margin-top:12px">' + esc(S.err) + '</div>' : '') +
+        '<button class="btn btn-ghost btn-block mt" data-act="logout">خروج</button></div>';
+    }
+    var m = statsFor(st.id);
+    var sessions = S.sessions.filter(function (s) { return s.student_id === st.id; });
+    var assigns = S.assignments.filter(function (a) { return a.student_id === st.id; });
+    var open = assigns.filter(function (a) { return a.status !== 'done'; });
+    var lastNote = sessions.filter(function (s) { return s.notes; })[0];
+
+    return '' +
+      '<div class="student-wrap"><header class="hero-mini">' +
+        '<div class="topbar-top">' +
+          '<div class="avatar">' + esc(initial(st.full_name)) + '</div>' +
+          '<div style="flex:1;min-width:0">' +
+            '<h1>' + esc(st.full_name) + '</h1>' +
+            '<div class="sub">' + esc(CFG.HALQA_NAME) + ' • ' + esc(st.level || 'مبتدئ') + '</div>' +
+          '</div>' +
+          '<button class="btn btn-ghost btn-sm" data-act="logout">' + ICON.logout + '</button>' +
+        '</div>' +
+        '<div class="motto">﴿ خَيْرُكُمْ مَنْ تَعَلَّمَ الْقُرْآنَ وَعَلَّمَهُ ﴾</div>' +
+      '</header>' +
+
+      (DEMO ? '<div class="alert mt" style="margin-top:12px">وضع التجربة — البيانات دي وهمية.</div>' : '') +
+
+      '<div class="stats">' +
+        '<div class="stat"><div class="k">الجلسات</div><div class="v">' + m.total + '</div></div>' +
+        '<div class="stat"><div class="k">نسبة الحضور</div><div class="v">' + (m.total ? m.rate + '٪' : '—') + '</div></div>' +
+        '<div class="stat"><div class="k">واجبات مفتوحة</div><div class="v">' + open.length + '</div></div>' +
+        '<div class="stat"><div class="k">آخر جلسة</div><div class="v" style="font-size:1rem">' + (m.last ? fmtDate(m.last.session_date) : '—') + '</div></div>' +
+      '</div>' +
+
+      '<div class="detail-grid">' +
+        '<div class="card">' +
+          '<div class="card-title">واجبي</div>' +
+          '<div class="card-sub">اللي الشيخ طلبه منك.</div>' +
+          (assigns.length ? '<div class="stack" style="gap:8px;margin-top:0">' + assigns.map(function (a) {
+            return '<div class="assign' + (a.status === 'done' ? ' done' : '') + '">' +
+              '<div class="txt"><div class="t">' + esc(a.title) + '</div>' +
+              (a.details ? '<div class="d">' + esc(a.details) + '</div>' : '') +
+              (a.due_date ? '<div class="d">التسليم: ' + fmtDate(a.due_date) + '</div>' : '') + '</div>' +
+              (a.status === 'done' ? '<span class="pill pill-ok">تم</span>' : '<span class="pill pill-gold">مطلوب</span>') +
+            '</div>';
+          }).join('') + '</div>' : '<div class="empty"><strong>مفيش واجب حاليًا</strong>الشيخ هيسند لك واجب بعد الجلسة القادمة إن شاء الله.</div>') +
+        '</div>' +
+
+        '<div class="stack">' +
+          (lastNote ? '<div class="card"><div class="card-title">ملاحظات الشيخ</div>' +
+            '<div class="tl-note">' + esc(lastNote.notes) + '</div>' +
+            '<div class="small muted mt">جلسة ' + fmtDate(lastNote.session_date) + '</div></div>' : '') +
+          '<div class="card">' +
+            '<div class="card-title">سجل المتابعة</div>' +
+            '<div class="card-sub">آخر الجلسات.</div>' +
+            (sessions.length ? '<div class="timeline">' + sessions.slice(0, 8).map(function (s) {
+              return '<div class="tl-item">' +
+                '<div class="tl-top"><span class="tl-date">' + fmtDate(s.session_date) + '</span>' + attendancePill(s.attendance) + '</div>' +
+                (s.new_memorization ? '<div class="tl-row"><b>الحفظ الجديد:</b><span>' + esc(s.new_memorization) + '</span></div>' : '') +
+                (s.revision ? '<div class="tl-row"><b>المراجعة:</b><span>' + esc(s.revision) + '</span></div>' : '') +
+                (s.notes ? '<div class="tl-note">' + esc(s.notes) + '</div>' : '') +
+              '</div>';
+            }).join('') + '</div>' : '<div class="empty"><strong>لسه مفيش جلسات</strong>أول ما تحضر هتلاقي سجلك هنا.</div>') +
+          '</div>' +
+        '</div>' +
+      '</div></div>';
+  }
+
+  /* ---------------- النوافذ ---------------- */
+  function modalHead(title) {
+    return '<div class="modal-head"><h3>' + title + '</h3>' +
+      '<button class="icon-btn" type="button" data-act="close-modal" aria-label="إغلاق">' + ICON.close + '</button></div>';
+  }
+  function studentFields(st) {
+    st = st || {};
+    var levels = ['مبتدئ', 'متوسط', 'متقدم'];
+    return '' +
+      '<div class="field"><label for="s-name">اسم الطالب</label><input class="input" id="s-name" name="full_name" value="' + esc(st.full_name || '') + '" required placeholder="الاسم الكامل"></div>' +
+      '<div class="row">' +
+        '<div class="field"><label for="s-phone">رقم الموبايل</label><input class="input" id="s-phone" name="phone" dir="ltr" inputmode="tel" value="' + esc(st.phone || '') + '" placeholder="01xxxxxxxxx"></div>' +
+        '<div class="field"><label for="s-level">المستوى</label><select class="select" id="s-level" name="level">' +
+          levels.map(function (l) { return '<option value="' + l + '"' + ((st.level || 'مبتدئ') === l ? ' selected' : '') + '>' + l + '</option>'; }).join('') +
+        '</select></div>' +
+      '</div>' +
+      '<div class="field"><label for="s-notes">ملاحظات</label><textarea class="textarea" id="s-notes" name="notes" placeholder="اختياري">' + esc(st.notes || '') + '</textarea></div>';
+  }
+  function newStudentModal() {
+    return modalHead('إضافة طالب') +
+      '<form data-form="student">' + studentFields() +
+      '<div class="modal-actions"><button class="btn btn-primary" type="submit">إضافة الطالب</button>' +
+      '<button class="btn btn-ghost" type="button" data-act="close-modal">إلغاء</button></div></form>' +
+      '<p class="hint" style="margin-top:10px">بعد الإضافة هيظهر كود دخول للطالب، ابعته له عشان ينشئ حسابه.</p>';
+  }
+  function editStudentModal(id) {
+    var st = S.students.filter(function (s) { return s.id === id; })[0];
+    if (!st) return '';
+    return modalHead('تعديل بيانات الطالب') +
+      '<form data-form="student-edit" data-id="' + esc(id) + '">' + studentFields(st) +
+      '<div class="modal-actions"><button class="btn btn-primary" type="submit">حفظ</button>' +
+      '<button class="btn btn-ghost" type="button" data-act="close-modal">إلغاء</button></div></form>' +
+      '<button class="btn btn-danger btn-block mt" type="button" data-act="delete-student" data-id="' + esc(id) + '">حذف الطالب</button>';
+  }
+  function sessionModal(studentId) {
+    var opts = S.students.map(function (s) {
+      return '<option value="' + esc(s.id) + '"' + (s.id === studentId ? ' selected' : '') + '>' + esc(s.full_name) + '</option>';
+    }).join('');
+    return modalHead('تسجيل جلسة') +
+      '<form data-form="session">' +
+        '<div class="field"><label for="x-student">الطالب</label><select class="select" id="x-student" name="student_id" required>' + opts + '</select></div>' +
+        '<div class="row">' +
+          '<div class="field"><label for="x-date">التاريخ</label><input class="input" id="x-date" name="session_date" type="date" value="' + todayISO() + '" required></div>' +
+          '<div class="field"><label for="x-att">الحضور</label><select class="select" id="x-att" name="attendance">' +
+            '<option value="present">حاضر</option><option value="absent">غائب</option><option value="excused">بعذر</option>' +
+          '</select></div>' +
+        '</div>' +
+        '<div class="field"><label for="x-new">الحفظ الجديد</label><input class="input" id="x-new" name="new_memorization" placeholder="مثال: سورة البقرة ١-٢٠"></div>' +
+        '<div class="field"><label for="x-rev">المراجعة</label><input class="input" id="x-rev" name="revision" placeholder="مثال: الجزء الأول"></div>' +
+        '<div class="field"><label for="x-notes">ملاحظات</label><textarea class="textarea" id="x-notes" name="notes" placeholder="اختياري"></textarea></div>' +
+        '<div class="modal-actions"><button class="btn btn-primary" type="submit">حفظ الجلسة</button>' +
+        '<button class="btn btn-ghost" type="button" data-act="close-modal">إلغاء</button></div>' +
+      '</form>';
+  }
+  function assignmentModal(studentId) {
+    var opts = S.students.map(function (s) {
+      return '<option value="' + esc(s.id) + '"' + (s.id === studentId ? ' selected' : '') + '>' + esc(s.full_name) + '</option>';
+    }).join('');
+    return modalHead('إضافة واجب') +
+      '<form data-form="assignment">' +
+        '<div class="field"><label for="a-student">الطالب</label><select class="select" id="a-student" name="student_id" required>' + opts + '</select></div>' +
+        '<div class="field"><label for="a-title">الواجب</label><input class="input" id="a-title" name="title" required placeholder="مثال: حفظ سورة الملك ١-١٥"></div>' +
+        '<div class="field"><label for="a-details">تفاصيل</label><textarea class="textarea" id="a-details" name="details" placeholder="اختياري"></textarea></div>' +
+        '<div class="field"><label for="a-due">تاريخ التسليم</label><input class="input" id="a-due" name="due_date" type="date"></div>' +
+        '<div class="modal-actions"><button class="btn btn-primary" type="submit">إضافة</button>' +
+        '<button class="btn btn-ghost" type="button" data-act="close-modal">إلغاء</button></div>' +
+      '</form>';
+  }
+
+  /* ---------------- العرض ---------------- */
+  function render() {
+    if (!S.me) { app.innerHTML = authView(); return; }
+    if (S.me.role === 'teacher') {
+      app.innerHTML = S.route.name === 'student' ? detailView(S.route.id) : teacherView();
+    } else {
+      app.innerHTML = studentView();
+    }
+  }
+
+  async function refresh() {
+    if (!S.me) { render(); return; }
+    try {
+      if (S.me.role === 'teacher') {
+        var r = await Promise.all([API.students(), API.sessions(), API.assignments()]);
+        S.students = r[0]; S.sessions = r[1]; S.assignments = r[2];
+      } else {
+        var r2 = await Promise.all([API.students(), API.sessions(S.me.student_id), API.assignments(S.me.student_id)]);
+        S.students = r2[0]; S.sessions = r2[1]; S.assignments = r2[2];
+      }
+      S.err = '';
+    } catch (e) {
+      S.err = arErr(e);
+    }
+    render();
+  }
+
+  function go(route) { S.route = route; render(); window.scrollTo(0, 0); }
+
+  /* ---------------- الأحداث ---------------- */
+  document.addEventListener('click', async function (ev) {
+    var el = ev.target.closest('[data-act]');
+    if (!el) return;
+    var act = el.getAttribute('data-act');
+    if (act === 'close-modal' && el.classList.contains('modal-backdrop') && ev.target !== el) return;
+
+    try {
+      if (act === 'auth-tab') { S.authTab = el.getAttribute('data-tab'); S.err = ''; render(); return; }
+      if (act === 'auth-mode') { S.authMode = el.getAttribute('data-mode'); S.err = ''; render(); return; }
+      if (act === 'demo-login') {
+        S.me = window.MockAPI.demoLogin(el.getAttribute('data-role'));
+        S.route = { name: 'home', id: null };
+        await refresh(); return;
+      }
+      if (act === 'logout') { await API.signOut(); S.me = null; S.students = []; S.sessions = []; S.assignments = []; S.route = { name: 'home', id: null }; render(); return; }
+      if (act === 'close-modal') { closeModal(); return; }
+      if (act === 'new-student') { openModal(newStudentModal()); return; }
+      if (act === 'edit-student') { openModal(editStudentModal(el.getAttribute('data-id'))); return; }
+      if (act === 'open-student') { go({ name: 'student', id: el.getAttribute('data-id') }); return; }
+      if (act === 'back') { go({ name: 'home', id: null }); return; }
+      if (act === 'new-session') { openModal(sessionModal(el.getAttribute('data-id'))); return; }
+      if (act === 'new-assignment') { openModal(assignmentModal(el.getAttribute('data-id'))); return; }
+      if (act === 'toggle-assign') {
+        await API.setAssignmentStatus(el.getAttribute('data-id'), el.getAttribute('data-status'));
+        await refresh(); return;
+      }
+      if (act === 'copy-code') {
+        var code = el.getAttribute('data-code');
+        try { await navigator.clipboard.writeText(code); toast('تم نسخ الكود'); }
+        catch (e) { toast('الكود: ' + code); }
+        return;
+      }
+      if (act === 'delete-student') {
+        if (!confirm('متأكد إنك عايز تحذف الطالب وكل سجله؟ الخطوة دي مالهاش رجوع.')) return;
+        await API.deleteStudent(el.getAttribute('data-id'));
+        closeModal(); go({ name: 'home', id: null }); toast('تم حذف الطالب'); return;
+      }
+      if (act === 'reset-demo') {
+        if (!confirm('إرجاع البيانات التجريبية لأصلها؟')) return;
+        window.MockAPI.reset(); S.me = null; render(); return;
+      }
+    } catch (e) {
+      toast(arErr(e));
+    }
+  });
+
+  document.addEventListener('input', function (ev) {
+    var el = ev.target.closest('[data-act="search"]');
+    if (!el) return;
+    S.q = el.value;
+    var pos = el.selectionStart;
+    render();
+    var again = document.getElementById('search');
+    if (again) { again.focus(); again.setSelectionRange(pos, pos); }
+  });
+
+  document.addEventListener('submit', async function (ev) {
+    var form = ev.target.closest('form[data-form]');
+    if (!form) return;
+    ev.preventDefault();
+    var kind = form.getAttribute('data-form');
+    var fd = new FormData(form);
+    var btn = form.querySelector('button[type="submit"]');
+    if (btn) btn.disabled = true;
+
+    try {
+      if (kind === 'auth') {
+        var email = String(fd.get('email') || '').trim();
+        var pass = String(fd.get('password') || '');
+        S.busy = true;
+        if (S.authMode === 'signup') {
+          var out = await API.signUp({
+            role: S.authTab, full_name: String(fd.get('full_name') || '').trim(),
+            email: email, password: pass, phone: String(fd.get('phone') || '').trim(),
+            join_code: String(fd.get('join_code') || '').trim().toUpperCase()
+          });
+          if (out && out.needsConfirm) {
+            S.err = ''; S.busy = false;
+            toast('تم إنشاء الحساب. افتح بريدك وأكد التسجيل بعدين ادخل.');
+            S.authMode = 'signin'; render(); return;
+          }
+          if (out && out.badCode) {
+            S.busy = false; S.err = 'كود الحلقة غلط. راجع الكود مع الشيخ.'; render(); return;
+          }
+          S.me = out;
+        } else {
+          S.me = await API.signIn(email, pass);
+        }
+        S.busy = false;
+        S.err = '';
+        S.route = { name: 'home', id: null };
+        await refresh();
+        return;
+      }
+
+      if (kind === 'student') {
+        await API.createStudent({
+          full_name: String(fd.get('full_name') || '').trim(), phone: String(fd.get('phone') || '').trim(),
+          level: String(fd.get('level') || 'مبتدئ'), notes: String(fd.get('notes') || '').trim()
+        });
+        closeModal(); await refresh(); toast('تمت إضافة الطالب'); return;
+      }
+      if (kind === 'student-edit') {
+        await API.updateStudent(form.getAttribute('data-id'), {
+          full_name: String(fd.get('full_name') || '').trim(), phone: String(fd.get('phone') || '').trim(),
+          level: String(fd.get('level') || 'مبتدئ'), notes: String(fd.get('notes') || '').trim()
+        });
+        closeModal(); await refresh(); toast('تم الحفظ'); return;
+      }
+      if (kind === 'session') {
+        await API.createSession({
+          student_id: String(fd.get('student_id') || ''), session_date: String(fd.get('session_date') || todayISO()),
+          attendance: String(fd.get('attendance') || 'present'),
+          new_memorization: String(fd.get('new_memorization') || '').trim(),
+          revision: String(fd.get('revision') || '').trim(), notes: String(fd.get('notes') || '').trim()
+        });
+        closeModal(); await refresh(); toast('تم تسجيل الجلسة'); return;
+      }
+      if (kind === 'assignment') {
+        await API.createAssignment({
+          student_id: String(fd.get('student_id') || ''), title: String(fd.get('title') || '').trim(),
+          details: String(fd.get('details') || '').trim(), due_date: String(fd.get('due_date') || '')
+        });
+        closeModal(); await refresh(); toast('تمت إضافة الواجب'); return;
+      }
+      if (kind === 'notes') {
+        await API.updateStudent(form.getAttribute('data-id'), { notes: String(fd.get('notes') || '').trim() });
+        await refresh(); toast('تم حفظ الملاحظات'); return;
+      }
+      if (kind === 'join') {
+        var sid = await API.joinCode(String(fd.get('join_code') || '').trim().toUpperCase());
+        if (!sid) { S.err = 'الكود غلط. راجع الشيخ.'; render(); return; }
+        S.me = await API.me(); await refresh(); toast('تم ربط حسابك بالحلقة'); return;
+      }
+    } catch (e) {
+      S.busy = false;
+      if (kind === 'auth') { S.err = arErr(e); render(); }
+      else toast(arErr(e));
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Escape') closeModal();
+  });
+
+  /* ---------------- البداية ---------------- */
+  async function init() {
+    var params = new URLSearchParams(location.search);
+    var demo = params.get('demo');
+    if (DEMO && (demo === 'teacher' || demo === 'student')) {
+      S.me = window.MockAPI.demoLogin(demo);
+      var openId = params.get('open');
+      if (openId) S.route = { name: 'student', id: openId };
+      await refresh();
+      return;
+    }
+    if (!DEMO) {
+      try { S.me = await API.me(); } catch (e) { S.me = null; }
+    }
+    if (S.me) { await refresh(); } else { render(); }
+  }
+
+  init();
+})();
