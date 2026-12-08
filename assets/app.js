@@ -218,11 +218,39 @@
     createAssignment: async function (d) {
       if (DEMO) return window.MockAPI.createAssignment(d);
       var c = await sb();
-      var r = await c.from('assignments').insert({
+      var row = {
         student_id: d.student_id, title: d.title, details: d.details || '', due_date: d.due_date || null
-      }).select().single();
+      };
+      if (d.kind && d.kind !== 'free') {
+        ['kind', 'surah', 'ayah_from', 'ayah_to', 'rev_surah', 'rev_from', 'rev_to', 'hadith_no', 'matn_name', 'matn_from', 'matn_to'].forEach(function (k) {
+          if (d[k] !== undefined && d[k] !== null && d[k] !== '') row[k] = d[k];
+        });
+      }
+      var r = await c.from('assignments').insert(row).select().single();
       if (r.error) throw r.error;
       return r.data;
+    },
+
+    matnList: async function () {
+      if (DEMO) return [];
+      var c = await sb();
+      var r = await c.from('matn_list').select('id,name').order('created_at', { ascending: true });
+      if (r.error) return [];
+      return r.data;
+    },
+
+    saveMatn: async function (name) {
+      if (DEMO) return;
+      var c = await sb();
+      var r = await c.from('matn_list').upsert({ name: name }, { onConflict: 'teacher_id,name', ignoreDuplicates: true });
+      if (r.error) throw r.error;
+    },
+
+    deleteMatn: async function (id) {
+      if (DEMO) return;
+      var c = await sb();
+      var r = await c.from('matn_list').delete().eq('id', id);
+      if (r.error) throw r.error;
     },
 
     setAssignmentStatus: async function (id, status) {
@@ -486,7 +514,7 @@
             (assigns.length ? '<div class="stack" style="gap:8px;margin-top:0">' + assigns.map(function (a) {
               return '<div class="assign' + (a.status === 'done' ? ' done' : '') + '">' +
                 '<div class="txt"><div class="t">' + esc(a.title) + '</div>' +
-                (a.details ? '<div class="d">' + esc(a.details) + '</div>' : '') +
+                (a.details ? '<div class="d" style="white-space:pre-line">' + esc(a.details) + '</div>' : '') +
                 (a.due_date ? '<div class="d">التسليم: ' + fmtDate(a.due_date) + '</div>' : '') + '</div>' +
                 '<button class="btn btn-ghost btn-sm" data-act="toggle-assign" data-id="' + esc(a.id) + '" data-status="' + (a.status === 'done' ? 'open' : 'done') + '">' +
                   (a.status === 'done' ? 'إرجاع' : ICON.check + ' تم') + '</button>' +
@@ -553,7 +581,7 @@
           (assigns.length ? '<div class="stack" style="gap:8px;margin-top:0">' + assigns.map(function (a) {
             return '<div class="assign' + (a.status === 'done' ? ' done' : '') + '">' +
               '<div class="txt"><div class="t">' + esc(a.title) + '</div>' +
-              (a.details ? '<div class="d">' + esc(a.details) + '</div>' : '') +
+              (a.details ? '<div class="d" style="white-space:pre-line">' + esc(a.details) + '</div>' : '') +
               (a.due_date ? '<div class="d">التسليم: ' + fmtDate(a.due_date) + '</div>' : '') + '</div>' +
               (a.status === 'done' ? '<span class="pill pill-ok">تم</span>' : '<span class="pill pill-gold">مطلوب</span>') +
             '</div>';
@@ -634,6 +662,35 @@
         '<button class="btn btn-ghost" type="button" data-act="close-modal">إلغاء</button></div>' +
       '</form>';
   }
+  var DATA = null;
+  function ensureData() {
+    if (window.HALQAH_DATA) { DATA = window.HALQAH_DATA; return Promise.resolve(DATA); }
+    return new Promise(function (resolve, reject) {
+      var sc = document.createElement('script');
+      sc.src = 'assets/data.js';
+      sc.onload = function () { DATA = window.HALQAH_DATA; resolve(DATA); };
+      sc.onerror = function () { reject(new Error('تعذر تحميل قائمة السور والأحاديث.')); };
+      document.head.appendChild(sc);
+    });
+  }
+  function surahOptions(selId) {
+    return '<option value="">اختر السورة</option>' + DATA.surahs.map(function (x) {
+      return '<option value="' + x.n + '">' + x.n + '. ' + esc(x.name) + '</option>';
+    }).join('');
+  }
+  function surahName(n) {
+    var x = DATA && DATA.surahs[Number(n) - 1];
+    return x ? x.name : '';
+  }
+  function hadithTitle(n) {
+    var x = DATA && DATA.hadiths[Number(n) - 1];
+    return x ? x.title : '';
+  }
+  function rangeText(from, to) {
+    if (from && to && String(from) !== String(to)) return 'من آية ' + from + ' إلى ' + to;
+    if (from) return 'آية ' + from;
+    return '';
+  }
   function assignmentModal(studentId) {
     var opts = S.students.map(function (s) {
       return '<option value="' + esc(s.id) + '"' + (s.id === studentId ? ' selected' : '') + '>' + esc(s.full_name) + '</option>';
@@ -641,8 +698,28 @@
     return modalHead('إضافة واجب') +
       '<form data-form="assignment">' +
         '<div class="field"><label for="a-student">الطالب</label><select class="select" id="a-student" name="student_id" required>' + opts + '</select></div>' +
-        '<div class="field"><label for="a-title">الواجب</label><input class="input" id="a-title" name="title" required placeholder="مثال: حفظ سورة الملك ١-١٥"></div>' +
-        '<div class="field"><label for="a-details">تفاصيل</label><textarea class="textarea" id="a-details" name="details" placeholder="اختياري"></textarea></div>' +
+        '<div class="field"><label for="a-kind">نوع الواجب</label><select class="select" id="a-kind" name="kind" data-act="a-kind">' +
+          '<option value="quran">قرآن</option><option value="hadith">حديث</option><option value="matn">متن</option><option value="free">واجب حر (نص)</option></select></div>' +
+        '<div data-sec="quran">' +
+          '<div class="field"><label for="a-surah">السورة</label><select class="select" id="a-surah" name="surah">' + surahOptions() + '</select></div>' +
+          '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div class="field"><label for="a-af">من آية</label><input class="input" id="a-af" name="ayah_from" type="number" min="1" inputmode="numeric"></div>' +
+          '<div class="field"><label for="a-at">إلى آية</label><input class="input" id="a-at" name="ayah_to" type="number" min="1" inputmode="numeric"></div></div>' +
+          '<div class="hint" style="margin:6px 0">مراجعة (اختياري)</div>' +
+          '<div class="field"><label for="a-rsurah">سورة المراجعة</label><select class="select" id="a-rsurah" name="rev_surah">' + surahOptions() + '</select></div>' +
+          '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div class="field"><label for="a-rf">من آية</label><input class="input" id="a-rf" name="rev_from" type="number" min="1" inputmode="numeric"></div>' +
+          '<div class="field"><label for="a-rt">إلى آية</label><input class="input" id="a-rt" name="rev_to" type="number" min="1" inputmode="numeric"></div></div>' +
+        '</div>' +
+        '<div data-sec="hadith" hidden><div class="field"><label for="a-hadith">رقم الحديث (الأربعين النووية)</label><select class="select" id="a-hadith" name="hadith_no"><option value="">اختر الحديث</option>' +
+          DATA.hadiths.map(function (h) { return '<option value="' + h.n + '">' + h.n + '. ' + esc(h.title) + '</option>'; }).join('') + '</select></div></div>' +
+        '<div data-sec="matn" hidden>' +
+          '<div class="field"><label for="a-matn">اسم المتن</label><input class="input" id="a-matn" name="matn_name" list="matn-dl" placeholder="اكتب الاسم أو اختر من قائمتك" autocomplete="off">' +
+            '<datalist id="matn-dl">' + (S.matns || []).map(function (m) { return '<option value="' + esc(m.name) + '"></option>'; }).join('') + '</datalist></div>' +
+          '<label class="hint" style="display:flex;gap:8px;align-items:center;margin:0 0 8px"><input type="checkbox" name="save_matn" checked> احفظ الاسم في قائمتي</label>' +
+          '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div class="field"><label for="a-mf">من</label><input class="input" id="a-mf" name="matn_from" placeholder="مثال: ١"></div>' +
+          '<div class="field"><label for="a-mt">إلى</label><input class="input" id="a-mt" name="matn_to" placeholder="مثال: ١٠"></div></div>' +
+        '</div>' +
+        '<div data-sec="free" hidden><div class="field"><label for="a-title">الواجب</label><input class="input" id="a-title" name="title" placeholder="مثال: حفظ سورة الملك ١-١٥"></div></div>' +
+        '<div class="field"><label for="a-details">تفاصيل<textarea class="textarea" id="a-details" name="details" placeholder="اختياري"></textarea></div>' +
         '<div class="field"><label for="a-due">تاريخ التسليم</label><input class="input" id="a-due" name="due_date" type="date"></div>' +
         '<div class="modal-actions"><button class="btn btn-primary" type="submit">إضافة</button>' +
         '<button class="btn btn-ghost" type="button" data-act="close-modal">إلغاء</button></div>' +
@@ -700,7 +777,12 @@
       if (act === 'open-student') { go({ name: 'student', id: el.getAttribute('data-id') }); return; }
       if (act === 'back') { go({ name: 'home', id: null }); return; }
       if (act === 'new-session') { openModal(sessionModal(el.getAttribute('data-id'))); return; }
-      if (act === 'new-assignment') { openModal(assignmentModal(el.getAttribute('data-id'))); return; }
+      if (act === 'new-assignment') {
+        await ensureData();
+        S.matns = await API.matnList();
+        openModal(assignmentModal(el.getAttribute('data-id'))); return;
+      }
+      if (act === 'del-matn') { await API.deleteMatn(el.getAttribute('data-id')); S.matns = await API.matnList(); toast('تم حذف المتن من القائمة'); return; }
       if (act === 'toggle-assign') {
         await API.setAssignmentStatus(el.getAttribute('data-id'), el.getAttribute('data-status'));
         await refresh(); return;
@@ -723,6 +805,15 @@
     } catch (e) {
       toast(arErr(e));
     }
+  });
+
+  document.addEventListener('change', function (ev) {
+    var k = ev.target.closest('[data-act="a-kind"]');
+    if (!k) return;
+    var form = k.closest('form');
+    form.querySelectorAll('[data-sec]').forEach(function (sec) {
+      sec.hidden = sec.getAttribute('data-sec') !== k.value;
+    });
   });
 
   document.addEventListener('input', function (ev) {
@@ -802,10 +893,42 @@
         closeModal(); await refresh(); toast('تم تسجيل الجلسة'); return;
       }
       if (kind === 'assignment') {
-        await API.createAssignment({
-          student_id: String(fd.get('student_id') || ''), title: String(fd.get('title') || '').trim(),
-          details: String(fd.get('details') || '').trim(), due_date: String(fd.get('due_date') || '')
-        });
+        await ensureData();
+        var kind = String(fd.get('kind') || 'free');
+        var num = function (k) { var v = parseInt(String(fd.get(k) || ''), 10); return isNaN(v) ? null : v; };
+        var A = { student_id: String(fd.get('student_id') || ''), kind: kind, due_date: String(fd.get('due_date') || ''), title: '' };
+        var extra = String(fd.get('details') || '').trim();
+        var lines = [];
+        if (kind === 'quran') {
+          A.surah = num('surah'); A.ayah_from = num('ayah_from'); A.ayah_to = num('ayah_to');
+          if (!A.surah || !A.ayah_from || !A.ayah_to) throw new Error('اختر السورة واكتب من آية وإلى آية.');
+          if (A.ayah_to < A.ayah_from) throw new Error('رقم آية النهاية لازم يكون أكبر من أو يساوي البداية.');
+          if (A.ayah_to > DATA.surahs[A.surah - 1].ayat) throw new Error('سورة ' + surahName(A.surah) + ' عدد آياتها ' + DATA.surahs[A.surah - 1].ayat + ' بس.');
+          A.title = 'سورة ' + surahName(A.surah) + ': ' + rangeText(A.ayah_from, A.ayah_to);
+          A.rev_surah = num('rev_surah'); A.rev_from = num('rev_from'); A.rev_to = num('rev_to');
+          if (A.rev_surah || A.rev_from || A.rev_to) {
+            if (!A.rev_surah || !A.rev_from || !A.rev_to) throw new Error('المراجعة: اختر السورة واكتب من آية وإلى آية.');
+            if (A.rev_to < A.rev_from) throw new Error('المراجعة: آية النهاية لازم تكون بعد البداية.');
+            if (A.rev_to > DATA.surahs[A.rev_surah - 1].ayat) throw new Error('المراجعة: سورة ' + surahName(A.rev_surah) + ' عدد آياتها ' + DATA.surahs[A.rev_surah - 1].ayat + ' بس.');
+            lines.push('المراجعة: سورة ' + surahName(A.rev_surah) + ': ' + rangeText(A.rev_from, A.rev_to));
+          } else { A.rev_surah = A.rev_from = A.rev_to = null; }
+        } else if (kind === 'hadith') {
+          A.hadith_no = num('hadith_no');
+          if (!A.hadith_no) throw new Error('اختر رقم الحديث.');
+          A.title = 'الحديث رقم ' + A.hadith_no + ': ' + hadithTitle(A.hadith_no);
+        } else if (kind === 'matn') {
+          A.matn_name = String(fd.get('matn_name') || '').trim();
+          A.matn_from = String(fd.get('matn_from') || '').trim(); A.matn_to = String(fd.get('matn_to') || '').trim();
+          if (!A.matn_name || !A.matn_from || !A.matn_to) throw new Error('اكتب اسم المتن ومن وإلى.');
+          A.title = 'متن ' + A.matn_name + ': من ' + A.matn_from + ' إلى ' + A.matn_to;
+        } else {
+          A.title = String(fd.get('title') || '').trim();
+          if (!A.title) throw new Error('اكتب الواجب.');
+        }
+        if (extra) lines.push(extra);
+        A.details = lines.join('\n');
+        await API.createAssignment(A);
+        if (kind === 'matn' && fd.get('save_matn')) { try { await API.saveMatn(A.matn_name); } catch (e2) {} }
         closeModal(); await refresh(); toast('تمت إضافة الواجب'); return;
       }
       if (kind === 'notes') {
