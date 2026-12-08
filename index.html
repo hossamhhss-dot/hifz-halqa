@@ -19,5 +19,27 @@
   <script src="assets/config.js"></script>
   <script src="assets/mock-api.js"></script>
   <script src="assets/app.js"></script>
+  <script>
+  /* لو رجع من لينك تأكيد بريد منتهي أو مستخدم، نظهر رسالة عربية واضحة وننضف الرابط */
+  (function () {
+    var h = window.location.hash || '';
+    if (!/[#&](error|error_code|error_description)=/.test(h)) return;
+    var p = new URLSearchParams(h.replace(/^#/, ''));
+    var code = (p.get('error_code') || p.get('error') || '').toLowerCase();
+    var msg = code === 'otp_expired'
+      ? 'لينك تأكيد البريد انتهت صلاحيته أو اتستخدم قبل كده. اعمل حساب تاني بنفس البريد وهتوصلك رسالة تأكيد جديدة، أو سجّل دخولك لو البريد متأكد.'
+      : 'حصلت مشكلة في لينك الدخول. جرّب تسجّل دخولك تاني أو تعمل حساب جديد بنفس البريد.';
+    try { history.replaceState(null, '', window.location.pathname + window.location.search); } catch (e) {}
+    function show() {
+      var t = document.getElementById('toast');
+      if (!t) return;
+      t.textContent = msg;
+      t.hidden = false;
+      setTimeout(function () { t.hidden = true; }, 15000);
+    }
+    if (document.readyState === 'complete') setTimeout(show, 300);
+    else window.addEventListener('load', function () { setTimeout(show, 300); });
+  })();
+  </script>
 </body>
 </html>
