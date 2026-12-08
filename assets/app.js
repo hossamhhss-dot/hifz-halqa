@@ -703,7 +703,7 @@
     var lines = String(a.details || '').split('\n').map(function (l) { return l.trim(); }).filter(Boolean);
     var rev = '';
     if (a.kind === 'quran' && a.rev_surah && a.rev_from && a.rev_to) {
-      rev = 'سورة ' + surahName(a.rev_surah) + ': ' + rangeText(a.rev_from, a.rev_to);
+      rev = 'سورة ' + (surahName(a.rev_surah) || ('رقم ' + a.rev_surah)) + ': ' + rangeText(a.rev_from, a.rev_to);
       lines = lines.filter(function (l) { return l.indexOf('المراجعة:') !== 0; });
     }
     var h = '<div class="asg-new">' + (a.kind === 'quran' ? '<span class="asg-lbl">الحفظ الجديد</span>' : '') +
@@ -776,6 +776,7 @@
   async function refresh() {
     if (!S.me) { render(); return; }
     try {
+      await ensureData();
       if (S.me.role === 'teacher') {
         var r = await Promise.all([API.students(), API.sessions(), API.assignments()]);
         S.students = r[0]; S.sessions = r[1]; S.assignments = r[2];
