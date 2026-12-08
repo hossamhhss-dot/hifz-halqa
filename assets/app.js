@@ -124,6 +124,11 @@
       });
       if (r.error) throw r.error;
       if (!r.data.session) return { needsConfirm: true };
+      if (d.role === 'teacher') {
+        var t = await c.rpc('claim_teacher', { p_code: String(d.teacher_code || '') });
+        if (t.error) { await c.auth.signOut(); throw new Error('مش قادر أتحقق من كود الشيخ دلوقتي. جرّب تاني بعد شوية.'); }
+        if (t.data !== true) { await c.auth.signOut(); return { badTeacherCode: true }; }
+      }
       if (d.role === 'student' && d.join_code) {
         var j = await c.rpc('join_halaqa', { p_code: d.join_code });
         if (j.error) throw j.error;
@@ -275,6 +280,7 @@
             '<div class="field"><label for="f-pass">كلمة المرور</label><input class="input" id="f-pass" name="password" type="password" autocomplete="' + (signup ? 'new-password' : 'current-password') + '" placeholder="••••••" required>' +
               (signup ? '<div class="hint">٦ حروف على الأقل.</div>' : '') + '</div>' +
             (signup && !isTeacher ? '<div class="field"><label for="f-code">كود الحلقة</label><input class="input" id="f-code" name="join_code" dir="ltr" placeholder="ABC123" required><div class="hint">الكود بيجي من الشيخ، وهو ٦ حروف وأرقام.</div></div>' : '') +
+            (signup && isTeacher ? '<div class="field"><label for="f-tcode">كود الشيخ</label><input class="input" id="f-tcode" name="teacher_code" dir="ltr" autocomplete="off" placeholder="XXXXXXXX" required><div class="hint">الكود بيجي من الشيخ بلال، ٨ حروف وأرقام.</div></div>' : '') +
             (signup && isTeacher ? '<div class="field"><label for="f-phone">رقم الموبايل (اختياري)</label><input class="input" id="f-phone" name="phone" dir="ltr" inputmode="tel" placeholder="01xxxxxxxxx"></div>' : '') +
             '<button class="btn btn-primary btn-block" type="submit"' + (S.busy ? ' disabled' : '') + '>' + (S.busy ? '<span class="spin"></span>' : '') + (signup ? 'إنشاء الحساب' : 'دخول') + '</button>' +
           '</form>' +
@@ -747,7 +753,8 @@
           var out = await API.signUp({
             role: S.authTab, full_name: String(fd.get('full_name') || '').trim(),
             email: email, password: pass, phone: String(fd.get('phone') || '').trim(),
-            join_code: String(fd.get('join_code') || '').trim().toUpperCase()
+            join_code: String(fd.get('join_code') || '').trim().toUpperCase(),
+            teacher_code: String(fd.get('teacher_code') || '').trim()
           });
           if (out && out.needsConfirm) {
             S.err = ''; S.busy = false;
@@ -756,6 +763,9 @@
           }
           if (out && out.badCode) {
             S.busy = false; S.err = 'كود الحلقة غلط. راجع الكود مع الشيخ.'; render(); return;
+          }
+          if (out && out.badTeacherCode) {
+            S.busy = false; S.err = 'كود الشيخ غلط، فمش هينفع تفتح لوحة الشيخ. راجع الكود مع الشيخ بلال أو كمّل كطالب.'; render(); return;
           }
           S.me = out;
         } else {
