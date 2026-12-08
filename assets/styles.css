@@ -371,3 +371,16 @@ button,input,select,textarea{font-family:inherit;font-size:1rem;color:inherit}
 .student-wrap .stack{gap:14px}
 .hero-mini .btn-ghost{background:rgba(255,255,255,.12);color:#fff;border-color:rgba(255,255,255,.22)}
 .hero-mini .btn-ghost:hover{background:rgba(255,255,255,.2)}
+
+/* الواجب: الجديد بارز، المراجعة ثانوية، التقييم */
+.asg-btns{display:flex;flex-direction:column;gap:6px;align-items:stretch}
+.asg-lbl{display:inline-block;font-size:.7rem;font-weight:800;color:#fff;background:var(--green);border-radius:999px;padding:1px 9px;margin-bottom:3px}
+.asg-lbl-rev{background:transparent;color:var(--muted);border:1px solid var(--green-line);font-weight:600}
+.asg-t{font-weight:800;font-size:1.1rem;line-height:1.5;color:var(--green)}
+.asg-rev{margin-top:8px;padding-inline-start:10px;border-inline-start:3px solid var(--gold)}
+.asg-rt{font-weight:500;font-size:.85rem;line-height:1.6;color:var(--muted)}
+.asg-eval{margin-top:10px;background:var(--gold-soft);border-radius:10px;padding:8px 10px}
+.asg-eh{font-size:.82rem;color:var(--gold-dark);font-weight:700}
+.asg-eh b{font-weight:800;font-size:.9rem}
+.asg-en{margin-top:4px;font-size:.82rem;line-height:1.7;color:var(--gold-dark);white-space:pre-line}
+.assign.done .asg-t{text-decoration:line-through}
