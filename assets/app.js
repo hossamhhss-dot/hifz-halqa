@@ -17,6 +17,7 @@
     students: [],
     sessions: [],
     assignments: [],
+    accounts: {},
     ready: false,
     busy: false,
     err: '',
@@ -76,10 +77,28 @@
     SB = lib.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY);
     return SB;
   }
+  /* اسم المستخدم هو اللي بيدخل بيه الطالب والشيخ. تحت الغطاء بنحوّله لعنوان داخلي
+     على نطاق محجوز (halqah.invalid) مش بيستقبل بريد ومحدش بيشوفه. */
+  var USER_DOMAIN = '@halqah.invalid';
+  var USER_RE = /^[a-z0-9_]{3,20}$/;
+  function normUsername(v) { return String(v == null ? '' : v).trim().toLowerCase(); }
+  function usernameEmail(v) {
+    var t = String(v == null ? '' : v).trim();
+    if (t.indexOf('@') > -1) return t.toLowerCase(); // حساب قديم لسه بيدخل بالبريد
+    return normUsername(t) + USER_DOMAIN;
+  }
+  function badUsername() { return 'اسم المستخدم لازم يكون من ٣ لـ ٢٠ حرف إنجليزي صغير أو رقم أو _'; }
+
   function arErr(e) {
     var m = (e && e.message) || 'حصل خطأ غير متوقع.';
-    if (/Invalid login credentials/i.test(m)) return 'البريد أو كلمة المرور غير صحيحة.';
-    if (/User already registered/i.test(m)) return 'البريد ده مسجل بالفعل، جرّب تسجيل الدخول.';
+    if (/Invalid login credentials/i.test(m)) return 'اسم المستخدم أو كلمة المرور غير صحيحة.';
+    if (/User already registered/i.test(m)) return 'اسم المستخدم ده محجوز، جرّب اسم تاني.';
+    if (/username_taken/i.test(m)) return 'اسم المستخدم ده محجوز، جرّب اسم تاني.';
+    if (/username_already_set/i.test(m)) return 'اسم المستخدم متسجل بالفعل.';
+    if (/bad_username/i.test(m)) return badUsername();
+    if (/password_short/i.test(m)) return 'كلمة المرور قصيرة، لازم ٦ حروف على الأقل.';
+    if (/not_allowed/i.test(m)) return 'مش مسموح لك بتغيير كلمة سر الطالب ده.';
+    if (/join_failed/i.test(m)) return 'الحساب اتعمل بس مش قادر أربطه بالحلقة. جرّب تاني.';
     if (/Password should be at least/i.test(m)) return 'كلمة المرور قصيرة، لازم ٦ حروف على الأقل.';
     if (/Email not confirmed/i.test(m)) return 'لازم تأكيد البريد أولاً.';
     if (/duplicate key/i.test(m)) return 'الكود مستخدم بالفعل، جرّب تاني.';
@@ -99,7 +118,7 @@
       var p = await c.from('profiles').select('*').eq('id', user.id).maybeSingle();
       if (p.error) throw p.error;
       if (!p.data) return null;
-      var me = { id: user.id, email: user.email, role: p.data.role, full_name: p.data.full_name, phone: p.data.phone };
+      var me = { id: user.id, email: user.email, role: p.data.role, full_name: p.data.full_name, phone: p.data.phone, username: p.data.username || null };
       if (me.role === 'student') {
         var st = await c.from('students').select('*').eq('user_id', user.id).maybeSingle();
         if (st.data) { me.student_id = st.data.id; me.join_code = st.data.join_code; }
@@ -107,10 +126,10 @@
       return me;
     },
 
-    signIn: async function (email, password) {
-      if (DEMO) return window.MockAPI.signIn(email, password);
+    signIn: async function (identifier, password) {
+      if (DEMO) return window.MockAPI.signIn(identifier, password);
       var c = await sb();
-      var r = await c.auth.signInWithPassword({ email: email, password: password });
+      var r = await c.auth.signInWithPassword({ email: usernameEmail(identifier), password: password });
       if (r.error) throw r.error;
       return API.me();
     },
@@ -118,22 +137,16 @@
     signUp: async function (d) {
       if (DEMO) throw new Error('وضع التجربة لا ينشئ حسابات. املأ بيانات Supabase في config.js الأول.');
       var c = await sb();
+      var uname = normUsername(d.username);
       var r = await c.auth.signUp({
-        email: d.email, password: d.password,
-        options: { data: { role: d.role, full_name: d.full_name, phone: d.phone || '' } }
+        email: uname + USER_DOMAIN, password: d.password,
+        options: { data: { role: 'teacher', full_name: d.full_name, phone: d.phone || '', username: uname } }
       });
       if (r.error) throw r.error;
       if (!r.data.session) return { needsConfirm: true };
-      if (d.role === 'teacher') {
-        var t = await c.rpc('claim_teacher', { p_code: String(d.teacher_code || '') });
-        if (t.error) { await c.auth.signOut(); throw new Error('مش قادر أتحقق من كود الشيخ دلوقتي. جرّب تاني بعد شوية.'); }
-        if (t.data !== true) { await c.auth.signOut(); return { badTeacherCode: true }; }
-      }
-      if (d.role === 'student' && d.join_code) {
-        var j = await c.rpc('join_halaqa', { p_code: d.join_code });
-        if (j.error) throw j.error;
-        if (!j.data) return { badCode: true };
-      }
+      var t = await c.rpc('claim_teacher', { p_code: String(d.teacher_code || '') });
+      if (t.error) { await c.auth.signOut(); throw new Error('مش قادر أتحقق من كود الشيخ دلوقتي. جرّب تاني بعد شوية.'); }
+      if (t.data !== true) { await c.auth.signOut(); return { badTeacherCode: true }; }
       return await API.me();
     },
 
@@ -142,6 +155,52 @@
       var j = await c.rpc('join_halaqa', { p_code: code });
       if (j.error) throw j.error;
       return j.data;
+    },
+
+    setUsername: async function (u) {
+      var c = await sb();
+      var r = await c.rpc('set_username', { p_username: normUsername(u) });
+      if (r.error) throw r.error;
+      return r.data;
+    },
+
+    studentAccounts: async function () {
+      if (DEMO) return {};
+      var c = await sb();
+      var r = await c.rpc('teacher_student_accounts');
+      if (r.error) return {};
+      var map = {};
+      (r.data || []).forEach(function (row) { map[row.student_id] = row.username; });
+      return map;
+    },
+
+    /* الشيخ بيعمل حساب طالب باسم مستخدم وكلمة سر، ويربطه بصف الطالب،
+       من غير ما يخرج من حسابه: بنستخدم عميل مؤقت مش بيحفظ الجلسة. */
+    createStudentAccount: async function (d) {
+      if (DEMO) throw new Error('وضع التجربة لا ينشئ حسابات.');
+      var lib = await loadSupabaseScript();
+      var tmp = lib.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY, {
+        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false, storageKey: 'halqah-new-student-' + Date.now() }
+      });
+      var uname = normUsername(d.username);
+      var up = await tmp.auth.signUp({
+        email: uname + USER_DOMAIN, password: d.password,
+        options: { data: { full_name: d.full_name || '', username: uname } }
+      });
+      if (up.error) throw up.error;
+      if (!up.data.session) throw new Error('مش قادر أنشئ الحساب دلوقتي. جرّب تاني.');
+      var j = await tmp.rpc('join_halaqa', { p_code: String(d.join_code || '') });
+      if (j.error) { await tmp.auth.signOut({ scope: 'local' }); throw j.error; }
+      if (!j.data) { await tmp.auth.signOut({ scope: 'local' }); throw new Error('join_failed'); }
+      await tmp.auth.signOut({ scope: 'local' });
+      return uname;
+    },
+
+    resetStudentPassword: async function (studentId, password) {
+      var c = await sb();
+      var r = await c.rpc('teacher_set_student_password', { p_student_id: studentId, p_password: password });
+      if (r.error) throw r.error;
+      return r.data;
     },
 
     signOut: async function () {
@@ -289,11 +348,12 @@
 
   /* ---------------- شاشة الدخول ---------------- */
   function authView() {
-    var tab = S.authTab, signup = S.authMode === 'signup';
+    var tab = S.authTab;
     var isTeacher = tab === 'teacher';
-    var title = signup ? (isTeacher ? 'حساب شيخ جديد' : 'حساب طالب جديد') : (isTeacher ? 'دخول الشيخ' : 'دخول الطالب');
+    var signup = S.authMode === 'signup' && isTeacher;
+    var title = signup ? 'حساب شيخ جديد' : (isTeacher ? 'دخول الشيخ' : 'دخول الطالب');
     var sub = signup
-      ? (isTeacher ? 'أنشئ حسابك عشان تبدأ تضيف طلابك وتتابع الحلقة.' : 'أدخل كود الحلقة اللي ادّاه لك الشيخ عشان تربط حسابك بحلقتك.')
+      ? 'أنشئ حسابك عشان تبدأ تضيف طلابك وتتابع الحلقة.'
       : (isTeacher ? 'لوحة متابعة الحلقة وإسناد الواجبات.' : 'شوف واجبك وسجل متابعتك وملاحظات الشيخ.');
 
     return '' +
@@ -313,19 +373,19 @@
           '<p class="card-sub">' + sub + '</p>' +
           (S.err ? '<div class="alert alert-error" style="margin-bottom:12px">' + esc(S.err) + '</div>' : '') +
           '<form data-form="auth" novalidate>' +
-            (signup ? '<div class="field"><label for="f-name">الاسم</label><input class="input" id="f-name" name="full_name" autocomplete="name" placeholder="' + (isTeacher ? 'الشيخ بلال السيد' : 'اسمك الكامل') + '" required></div>' : '') +
-            '<div class="field"><label for="f-email">البريد الإلكتروني</label><input class="input" id="f-email" name="email" type="email" dir="ltr" autocomplete="email" placeholder="name@example.com" required></div>' +
+            (signup ? '<div class="field"><label for="f-name">الاسم</label><input class="input" id="f-name" name="full_name" autocomplete="name" placeholder="الشيخ بلال السيد" required></div>' : '') +
+            '<div class="field"><label for="f-user">اسم المستخدم</label><input class="input" id="f-user" name="username" dir="ltr" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="ahmed_01" required>' +
+              '<div class="hint">' + (signup ? 'حروف إنجليزية صغيرة أو أرقام أو _ ، من ٣ لـ ٢٠ حرف.' : 'اللي ادّاه لك الشيخ. ولو لسه بتدخل بالبريد، اكتب البريد زي ما هو.') + '</div></div>' +
             '<div class="field"><label for="f-pass">كلمة المرور</label><input class="input" id="f-pass" name="password" type="password" autocomplete="' + (signup ? 'new-password' : 'current-password') + '" placeholder="••••••" required>' +
               (signup ? '<div class="hint">٦ حروف على الأقل.</div>' : '') + '</div>' +
-            (signup && !isTeacher ? '<div class="field"><label for="f-code">كود الحلقة</label><input class="input" id="f-code" name="join_code" dir="ltr" placeholder="ABC123" required><div class="hint">الكود بيجي من الشيخ، وهو ٦ حروف وأرقام.</div></div>' : '') +
-            (signup && isTeacher ? '<div class="field"><label for="f-tcode">كود الشيخ</label><input class="input" id="f-tcode" name="teacher_code" dir="ltr" autocomplete="off" placeholder="XXXXXXXX" required><div class="hint">الكود بيجي من الشيخ بلال، ٨ حروف وأرقام.</div></div>' : '') +
-            (signup && isTeacher ? '<div class="field"><label for="f-phone">رقم الموبايل (اختياري)</label><input class="input" id="f-phone" name="phone" dir="ltr" inputmode="tel" placeholder="01xxxxxxxxx"></div>' : '') +
+            (signup ? '<div class="field"><label for="f-tcode">كود الشيخ</label><input class="input" id="f-tcode" name="teacher_code" dir="ltr" autocomplete="off" placeholder="XXXXXXXX" required><div class="hint">الكود بيجي من الشيخ بلال، ٨ حروف وأرقام.</div></div>' : '') +
+            (signup ? '<div class="field"><label for="f-phone">رقم الموبايل (اختياري)</label><input class="input" id="f-phone" name="phone" dir="ltr" inputmode="tel" placeholder="01xxxxxxxxx"></div>' : '') +
             '<button class="btn btn-primary btn-block" type="submit"' + (S.busy ? ' disabled' : '') + '>' + (S.busy ? '<span class="spin"></span>' : '') + (signup ? 'إنشاء الحساب' : 'دخول') + '</button>' +
           '</form>' +
-          '<div class="switch-line">' +
-            (signup ? 'عندك حساب؟ ' : 'لسه معندك حساب؟ ') +
-            '<button class="link-btn" type="button" data-act="auth-mode" data-mode="' + (signup ? 'signin' : 'signup') + '">' + (signup ? 'تسجيل الدخول' : 'إنشاء حساب') + '</button>' +
-          '</div>' +
+          (isTeacher
+            ? '<div class="switch-line">' + (signup ? 'عندك حساب؟ ' : 'لسه معندك حساب؟ ') +
+              '<button class="link-btn" type="button" data-act="auth-mode" data-mode="' + (signup ? 'signin' : 'signup') + '">' + (signup ? 'تسجيل الدخول' : 'إنشاء حساب') + '</button></div>'
+            : '<div class="switch-line small">مش عندك حساب؟ اطلب من الشيخ يعملك واحد باسم مستخدم وكلمة سر.</div>') +
           (DEMO ? '<div class="demo-box">' +
             '<p>وضع التجربة: البيانات على الجهاز نفسه ومش حقيقية. عشان تحولها لبيانات حقيقية املأ config.js.</p>' +
             '<div class="row">' +
@@ -333,6 +393,32 @@
               '<button class="btn btn-ghost btn-sm" type="button" data-act="demo-login" data-role="student">تجربة كطالب</button>' +
             '</div>' +
           '</div>' : '') +
+        '</div></div>' +
+        '<div class="auth-foot">وَمَا تَوْفِيقِي إِلَّا بِاللَّهِ</div>' +
+      '</div>';
+  }
+
+  /* ---------------- اختيار اسم مستخدم (للحسابات القديمة، مرة واحدة) ---------------- */
+  function usernameView() {
+    return '' +
+      '<div class="auth">' +
+        '<div class="auth-brand">' +
+          '<div class="brand-mark">' + ICON.book + '</div>' +
+          '<h1>حفظ الوحيين</h1>' +
+          '<div class="tagline">' + esc(CFG.ACADEMY_NAME) + ' • ' + esc(CFG.HALQA_NAME) + '</div>' +
+          '<div class="motto">﴿ خَيْرُكُمْ مَنْ تَعَلَّمَ الْقُرْآنَ وَعَلَّمَهُ ﴾</div>' +
+        '</div>' +
+        '<div class="auth-card"><div class="card">' +
+          '<h2>اختار اسم مستخدم</h2>' +
+          '<p class="card-sub">من هنا ورايح هتدخل باسم المستخدم ده بدل البريد. مرة واحدة بس، وبياناتك زي ما هي.</p>' +
+          (S.err ? '<div class="alert alert-error" style="margin-bottom:12px">' + esc(S.err) + '</div>' : '') +
+          '<form data-form="set-username" novalidate>' +
+            '<div class="field"><label for="u-user">اسم المستخدم</label>' +
+              '<input class="input" id="u-user" name="username" dir="ltr" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="ahmed_01" required>' +
+              '<div class="hint">حروف إنجليزية صغيرة أو أرقام أو _ ، من ٣ لـ ٢٠ حرف.</div></div>' +
+            '<button class="btn btn-primary btn-block" type="submit">حفظ ومتابعة</button>' +
+          '</form>' +
+          '<button class="btn btn-ghost btn-block mt" type="button" data-act="logout">خروج</button>' +
         '</div></div>' +
         '<div class="auth-foot">وَمَا تَوْفِيقِي إِلَّا بِاللَّهِ</div>' +
       '</div>';
@@ -472,6 +558,7 @@
     var sessions = S.sessions.filter(function (s) { return s.student_id === id; });
     var assigns = S.assignments.filter(function (a) { return a.student_id === id; });
     var openAssigns = assigns.filter(function (a) { return a.status !== 'done'; });
+    var acct = (S.accounts || {})[id] || null;
 
     return '' +
       '<button class="btn btn-ghost btn-sm" data-act="back" style="margin-bottom:12px">' + ICON.back + ' رجوع للطلاب</button>' +
@@ -511,11 +598,23 @@
 
         '<div class="stack">' +
           '<div class="card">' +
-            '<div class="card-title">كود دخول الطالب</div>' +
-            '<div class="card-sub">ابعته للطالب عشان ينشئ حسابه ويربطه بحلقتك.</div>' +
-            '<div class="code-box"><span>' + esc(st.join_code || '—') + '</span>' +
-              '<button type="button" data-act="copy-code" data-code="' + esc(st.join_code || '') + '">نسخ</button></div>' +
-            (st.user_id ? '<div class="pill pill-ok" style="margin-top:10px">الحساب متفعّل</div>' : '<div class="pill pill-muted" style="margin-top:10px">الطالب لسه ما فعّلش حسابه</div>') +
+            '<div class="card-title">حساب الطالب</div>' +
+            (st.user_id && acct
+              ? '<div class="card-sub">الطالب بيدخل باسم المستخدم ده.</div>' +
+                '<div class="code-box"><span>' + esc(acct) + '</span>' +
+                  '<button type="button" data-act="copy-code" data-code="' + esc(acct) + '">نسخ</button></div>' +
+                '<div class="pill pill-ok" style="margin-top:10px">الحساب متفعّل</div>' +
+                '<button class="btn btn-ghost btn-block mt" type="button" data-act="reset-pass" data-id="' + esc(id) + '">تغيير كلمة السر</button>'
+              : st.user_id
+                ? '<div class="card-sub">الحساب متفعّل، بس لسه مختارش اسم مستخدم. أول ما يدخل هيتطلب منه يختار واحد.</div>' +
+                  '<div class="pill pill-ok" style="margin-top:6px">الحساب متفعّل</div>'
+                : '<div class="card-sub">اعمل للطالب حساب باسم مستخدم وكلمة سر وادّيهم له. مفيش بريد ولا تفعيل.</div>' +
+                  '<form data-form="new-account" data-id="' + esc(id) + '">' +
+                    '<div class="field"><label for="ac-user">اسم المستخدم</label><input class="input" id="ac-user" name="username" dir="ltr" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="ahmed_01" required><div class="hint">حروف إنجليزية صغيرة أو أرقام أو _ ، من ٣ لـ ٢٠ حرف.</div></div>' +
+                    '<div class="field"><label for="ac-pass">كلمة السر</label><input class="input" id="ac-pass" name="password" dir="ltr" autocomplete="new-password" placeholder="٦ حروف على الأقل" required></div>' +
+                    '<button class="btn btn-primary btn-block" type="submit">إنشاء الحساب</button>' +
+                  '</form>' +
+                  '<div class="hint" style="margin-top:10px">أو ابعته كود الدخول <b dir="ltr">' + esc(st.join_code || '—') + '</b> وهو يعمل حسابه بنفسه.</div>') +
           '</div>' +
 
           '<div class="card">' +
@@ -649,6 +748,18 @@
       '<button class="btn btn-ghost" type="button" data-act="close-modal">إلغاء</button></div></form>' +
       '<button class="btn btn-danger btn-block mt" type="button" data-act="delete-student" data-id="' + esc(id) + '">حذف الطالب</button>';
   }
+  function resetPassModal(id) {
+    var st = S.students.filter(function (s) { return s.id === id; })[0] || {};
+    var acct = (S.accounts || {})[id];
+    return modalHead('تغيير كلمة السر') +
+      '<div class="hint" style="margin-bottom:10px">الطالب: ' + esc(st.full_name || '') + (acct ? ' • <b dir="ltr">' + esc(acct) + '</b>' : '') + '</div>' +
+      '<form data-form="reset-pass" data-id="' + esc(id) + '">' +
+        '<div class="field"><label for="rp-pass">كلمة السر الجديدة</label><input class="input" id="rp-pass" name="password" dir="ltr" autocomplete="new-password" placeholder="٦ حروف على الأقل" required>' +
+        '<div class="hint">ادّيها للطالب بعد كده. مفيش استعادة بالبريد، فالكلمة دي هي الطريق الوحيد.</div></div>' +
+        '<div class="modal-actions"><button class="btn btn-primary" type="submit">حفظ</button>' +
+        '<button class="btn btn-ghost" type="button" data-act="close-modal">إلغاء</button></div>' +
+      '</form>';
+  }
   function sessionModal(studentId) {
     var opts = S.students.map(function (s) {
       return '<option value="' + esc(s.id) + '"' + (s.id === studentId ? ' selected' : '') + '>' + esc(s.full_name) + '</option>';
@@ -766,6 +877,7 @@
   /* ---------------- العرض ---------------- */
   function render() {
     if (!S.me) { app.innerHTML = authView(); return; }
+    if (!DEMO && !S.me.username) { app.innerHTML = usernameView(); return; }
     if (S.me.role === 'teacher') {
       app.innerHTML = S.route.name === 'student' ? detailView(S.route.id) : teacherView();
     } else {
@@ -778,8 +890,8 @@
     try {
       await ensureData();
       if (S.me.role === 'teacher') {
-        var r = await Promise.all([API.students(), API.sessions(), API.assignments()]);
-        S.students = r[0]; S.sessions = r[1]; S.assignments = r[2];
+        var r = await Promise.all([API.students(), API.sessions(), API.assignments(), API.studentAccounts()]);
+        S.students = r[0]; S.sessions = r[1]; S.assignments = r[2]; S.accounts = r[3] || {};
       } else {
         var r2 = await Promise.all([API.students(), API.sessions(S.me.student_id), API.assignments(S.me.student_id)]);
         S.students = r2[0]; S.sessions = r2[1]; S.assignments = r2[2];
@@ -815,6 +927,7 @@
       if (act === 'open-student') { go({ name: 'student', id: el.getAttribute('data-id') }); return; }
       if (act === 'back') { go({ name: 'home', id: null }); return; }
       if (act === 'new-session') { openModal(sessionModal(el.getAttribute('data-id'))); return; }
+      if (act === 'reset-pass') { openModal(resetPassModal(el.getAttribute('data-id'))); return; }
       if (act === 'new-assignment') {
         await ensureData();
         S.matns = await API.matnList();
@@ -880,35 +993,73 @@
 
     try {
       if (kind === 'auth') {
-        var email = String(fd.get('email') || '').trim();
+        var ident = String(fd.get('username') || '').trim();
         var pass = String(fd.get('password') || '');
+        var signupNow = S.authMode === 'signup' && S.authTab === 'teacher';
+        var isEmail = ident.indexOf('@') > -1;
+        if (signupNow && !USER_RE.test(normUsername(ident))) {
+          S.busy = false; S.err = badUsername(); render(); return;
+        }
+        if (!signupNow && !isEmail && !USER_RE.test(normUsername(ident))) {
+          S.busy = false; S.err = badUsername(); render(); return;
+        }
         S.busy = true;
-        if (S.authMode === 'signup') {
+        if (signupNow) {
           var out = await API.signUp({
-            role: S.authTab, full_name: String(fd.get('full_name') || '').trim(),
-            email: email, password: pass, phone: String(fd.get('phone') || '').trim(),
-            join_code: String(fd.get('join_code') || '').trim().toUpperCase(),
+            full_name: String(fd.get('full_name') || '').trim(),
+            username: ident, password: pass, phone: String(fd.get('phone') || '').trim(),
             teacher_code: String(fd.get('teacher_code') || '').trim()
           });
           if (out && out.needsConfirm) {
             S.err = ''; S.busy = false;
-            toast('تم إنشاء الحساب. افتح بريدك وأكد التسجيل بعدين ادخل.');
+            toast('تم إنشاء الحساب، ادخل دلوقتي.');
             S.authMode = 'signin'; render(); return;
           }
-          if (out && out.badCode) {
-            S.busy = false; S.err = 'كود الحلقة غلط. راجع الكود مع الشيخ.'; render(); return;
-          }
           if (out && out.badTeacherCode) {
-            S.busy = false; S.err = 'كود الشيخ غلط، فمش هينفع تفتح لوحة الشيخ. راجع الكود مع الشيخ بلال أو كمّل كطالب.'; render(); return;
+            S.busy = false; S.err = 'كود الشيخ غلط، فمش هينفع تفتح لوحة الشيخ.'; render(); return;
           }
           S.me = out;
         } else {
-          S.me = await API.signIn(email, pass);
+          S.me = await API.signIn(ident, pass);
         }
         S.busy = false;
         S.err = '';
         S.route = { name: 'home', id: null };
         await refresh();
+        return;
+      }
+
+      if (kind === 'set-username') {
+        var uname = normUsername(fd.get('username'));
+        if (!USER_RE.test(uname)) { S.busy = false; S.err = badUsername(); render(); return; }
+        await API.setUsername(uname);
+        S.err = '';
+        S.me = await API.me();
+        await refresh();
+        toast('تم حفظ اسم المستخدم: ' + uname);
+        return;
+      }
+
+      if (kind === 'new-account') {
+        var acId = form.getAttribute('data-id');
+        var acSt = S.students.filter(function (s) { return s.id === acId; })[0] || {};
+        var acUser = normUsername(fd.get('username'));
+        var acPass = String(fd.get('password') || '');
+        if (!USER_RE.test(acUser)) { toast(badUsername()); return; }
+        if (acPass.length < 6) { toast('كلمة السر لازم ٦ حروف على الأقل'); return; }
+        await API.createStudentAccount({ username: acUser, password: acPass, full_name: acSt.full_name, join_code: acSt.join_code });
+        closeModal();
+        await refresh();
+        toast('تم إنشاء حساب الطالب: ' + acUser);
+        return;
+      }
+
+      if (kind === 'reset-pass') {
+        var rpPass = String(fd.get('password') || '');
+        if (rpPass.length < 6) { toast('كلمة السر لازم ٦ حروف على الأقل'); return; }
+        await API.resetStudentPassword(form.getAttribute('data-id'), rpPass);
+        closeModal();
+        toast('تم تغيير كلمة السر');
         return;
       }
 
@@ -989,7 +1140,7 @@
       }
     } catch (e) {
       S.busy = false;
-      if (kind === 'auth') { S.err = arErr(e); render(); }
+      if (kind === 'auth' || kind === 'set-username') { S.err = arErr(e); render(); }
       else toast(arErr(e));
     } finally {
       if (btn) btn.disabled = false;
