@@ -204,7 +204,11 @@
       var c = await sb();
       var r = await c.rpc('teacher_reset_password', { p_username: username, p_code: code, p_password: password });
       if (r.error) throw r.error;
-      return r.data;
+      var st = r.data;
+      if (st === 'ok') return true;
+      if (st === 'throttled') throw new Error('too_many_attempts');
+      if (st === 'short') throw new Error('password_short');
+      throw new Error('bad_credentials');
     },
 
     resetStudentPassword: async function (studentId, password) {
