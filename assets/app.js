@@ -101,6 +101,7 @@
     if (/too_many_attempts/i.test(m)) return 'محاولات كتير غلط. استنى ربع ساعة وجرّب تاني.';
     if (/password_short/i.test(m)) return 'كلمة المرور قصيرة، لازم ٦ حروف على الأقل.';
     if (/not_allowed/i.test(m)) return 'مش مسموح لك بتغيير كلمة سر الطالب ده.';
+    if (/current_wrong/i.test(m)) return 'كلمة السر الحالية مش مظبوطة.';
     if (/not_teacher/i.test(m)) return 'الحساب ده مش حساب شيخ.';
     if (/self_not_allowed/i.test(m)) return 'مش مسموح توقف حسابك انت.';
     if (/bad_name/i.test(m)) return 'اكتب اسم الشيخ.';
@@ -306,6 +307,17 @@
       var r = await c.from('assignments').insert(row).select().single();
       if (r.error) throw r.error;
       return r.data;
+    },
+
+    changeMyPassword: async function (current, next) {
+      var c = await sb();
+      var r = await c.rpc('change_my_password', { p_current: current, p_new: next });
+      if (r.error) throw r.error;
+      var st = String(r.data || '');
+      if (st === 'ok') return true;
+      if (st === 'short') throw new Error('password_short');
+      if (st === 'bad_current') throw new Error('current_wrong');
+      throw new Error('not_authenticated');
     },
 
     adminTeachers: async function () {
@@ -628,6 +640,19 @@
       '<div class="hint mt">إيقاف الحساب بيقطع دخوله فورًا ويمنعه من قراءة أو كتابة أي بيانات. طلابه وجلساتهم وواجباتهم بتفضل زي ما هي، وترجع زي ما كانت أول ما ترجّعه.</div>';
   }
 
+  function changePassModal() {
+    return modalHead('تغيير كلمة السر') +
+      '<div class="hint" style="margin-bottom:10px">لحسابك انت: <b dir="ltr">' + esc(S.me.username || '') + '</b></div>' +
+      '<form data-form="change-pass">' +
+        '<div class="field"><label for="cp-cur">كلمة السر الحالية</label><input class="input" id="cp-cur" name="current" type="password" dir="ltr" autocomplete="current-password" required></div>' +
+        '<div class="field"><label for="cp-new">كلمة السر الجديدة</label><input class="input" id="cp-new" name="password" type="password" dir="ltr" autocomplete="new-password" placeholder="٦ حروف على الأقل" required></div>' +
+        '<div class="field"><label for="cp-new2">كلمة السر الجديدة تاني</label><input class="input" id="cp-new2" name="password2" type="password" dir="ltr" autocomplete="new-password" required></div>' +
+        '<div class="hint">بعد الحفظ هتخرج من الحساب وتدخل بالكلمة الجديدة.</div>' +
+        '<div class="modal-actions"><button class="btn btn-primary" type="submit">حفظ</button>' +
+        '<button class="btn btn-ghost" type="button" data-act="close-modal">إلغاء</button></div>' +
+      '</form>';
+  }
+
   function adminPassModal(t) {
     return modalHead('كلمة سر جديدة') +
       '<div class="hint" style="margin-bottom:10px">الشيخ: ' + esc(t.full_name || '') + ' • <b dir="ltr">' + esc(t.username || '') + '</b></div>' +
@@ -660,6 +685,7 @@
           '<button class="btn btn-gold" data-act="new-student">' + ICON.plus + ' إضافة طالب</button>' +
           '<button class="btn btn-ghost" data-act="new-session">' + ICON.calendar + ' تسجيل جلسة</button>' +
           (S.me.is_admin ? '<button class="btn btn-ghost" data-act="admin">' + ICON.users + ' إدارة الشيوخ</button>' : '') +
+          '<button class="btn btn-ghost" data-act="my-pass">' + ICON.key + ' تغيير كلمة السر</button>' +
         '</div>' +
       '</div></header>' +
 
@@ -1216,6 +1242,7 @@
         openModal(sessionModal(el.getAttribute('data-id'))); return;
       }
       if (act === 'reset-pass') { openModal(resetPassModal(el.getAttribute('data-id'))); return; }
+      if (act === 'my-pass') { openModal(changePassModal()); return; }
       if (act === 'admin') { await loadTeachers(); go({ name: 'admin', id: null }); return; }
       if (act === 'admin-pass') {
         var at = (S.teachers || []).filter(function (x) { return x.id === el.getAttribute('data-id'); })[0];
@@ -1369,6 +1396,21 @@
         await API.createAssignment(A);
         if (A.kind === 'matn' && fd.get('save_matn')) { try { await API.saveMatn(A.matn_name); } catch (e2) {} }
         closeModal(); await refresh(); toast('تمت إضافة الواجب'); return;
+      }
+      if (kind === 'change-pass') {
+        var cur = String(fd.get('current') || '');
+        var np = String(fd.get('password') || '');
+        var np2 = String(fd.get('password2') || '');
+        if (np.length < 6) { toast('كلمة السر الجديدة لازم ٦ حروف على الأقل'); return; }
+        if (np !== np2) { toast('كلمتين السر الجداد مش متطابقين'); return; }
+        await API.changeMyPassword(cur, np);
+        closeModal();
+        await API.signOut();
+        S.me = null; S.students = []; S.sessions = []; S.assignments = []; S.accounts = {}; S.route = { name: 'home', id: null };
+        S.err = ''; S.authTab = 'teacher'; S.authMode = 'signin'; S.prefillUser = '';
+        render();
+        toast('تم تغيير كلمة السر. ادخل بالكلمة الجديدة.');
+        return;
       }
       if (kind === 'admin-create') {
         var tname = String(fd.get('full_name') || '').trim();
