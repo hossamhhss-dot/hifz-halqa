@@ -23,6 +23,7 @@
     err: '',
     authTab: 'teacher',
     authMode: 'signin',
+    prefillUser: '',
     route: { name: 'home', id: null },
     q: ''
   };
@@ -96,6 +97,8 @@
     if (/username_taken/i.test(m)) return 'اسم المستخدم ده محجوز، جرّب اسم تاني.';
     if (/username_already_set/i.test(m)) return 'اسم المستخدم متسجل بالفعل.';
     if (/bad_username/i.test(m)) return badUsername();
+    if (/bad_credentials/i.test(m)) return 'اسم المستخدم أو كود الشيخ مش مظبوط.';
+    if (/too_many_attempts/i.test(m)) return 'محاولات كتير غلط. استنى ربع ساعة وجرّب تاني.';
     if (/password_short/i.test(m)) return 'كلمة المرور قصيرة، لازم ٦ حروف على الأقل.';
     if (/not_allowed/i.test(m)) return 'مش مسموح لك بتغيير كلمة سر الطالب ده.';
     if (/join_failed/i.test(m)) return 'الحساب اتعمل بس مش قادر أربطه بالحلقة. جرّب تاني.';
@@ -194,6 +197,14 @@
       if (!j.data) { await tmp.auth.signOut({ scope: 'local' }); throw new Error('join_failed'); }
       await tmp.auth.signOut({ scope: 'local' });
       return uname;
+    },
+
+    /* استعادة كلمة سر الشيخ بنفسه: الكود بيتحقق منه على السيرفر، مش هنا */
+    teacherResetPassword: async function (username, code, password) {
+      var c = await sb();
+      var r = await c.rpc('teacher_reset_password', { p_username: username, p_code: code, p_password: password });
+      if (r.error) throw r.error;
+      return r.data;
     },
 
     resetStudentPassword: async function (studentId, password) {
@@ -375,7 +386,7 @@
           (S.err ? '<div class="alert alert-error" style="margin-bottom:12px">' + esc(S.err) + '</div>' : '') +
           '<form data-form="auth" novalidate>' +
             (signup ? '<div class="field"><label for="f-name">الاسم</label><input class="input" id="f-name" name="full_name" autocomplete="name" placeholder="الشيخ بلال السيد" required></div>' : '') +
-            '<div class="field"><label for="f-user">اسم المستخدم</label><input class="input" id="f-user" name="username" dir="ltr" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="ahmed_01" required>' +
+            '<div class="field"><label for="f-user">اسم المستخدم</label><input class="input" id="f-user" name="username" dir="ltr" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="ahmed_01" value="' + esc(S.prefillUser || '') + '" required>' +
               '<div class="hint">' + (signup ? 'حروف إنجليزية صغيرة أو أرقام أو _ ، من ٣ لـ ٢٠ حرف.' : 'اللي ادّاه لك الشيخ. ولو لسه بتدخل بالبريد، اكتب البريد زي ما هو.') + '</div></div>' +
             '<div class="field"><label for="f-pass">كلمة المرور</label><input class="input" id="f-pass" name="password" type="password" autocomplete="' + (signup ? 'new-password' : 'current-password') + '" placeholder="••••••" required>' +
               (signup ? '<div class="hint">٦ حروف على الأقل.</div>' : '') + '</div>' +
@@ -383,6 +394,7 @@
             (signup ? '<div class="field"><label for="f-phone">رقم الموبايل (اختياري)</label><input class="input" id="f-phone" name="phone" dir="ltr" inputmode="tel" placeholder="01xxxxxxxxx"></div>' : '') +
             '<button class="btn btn-primary btn-block" type="submit"' + (S.busy ? ' disabled' : '') + '>' + (S.busy ? '<span class="spin"></span>' : '') + (signup ? 'إنشاء الحساب' : 'دخول') + '</button>' +
           '</form>' +
+          (isTeacher && !signup ? '<div class="switch-line small"><button class="link-btn" type="button" data-act="forgot">نسيت كلمة السر؟</button></div>' : '') +
           (isTeacher
             ? '<div class="switch-line">' + (signup ? 'عندك حساب؟ ' : 'لسه معندك حساب؟ ') +
               '<button class="link-btn" type="button" data-act="auth-mode" data-mode="' + (signup ? 'signin' : 'signup') + '">' + (signup ? 'تسجيل الدخول' : 'إنشاء حساب') + '</button></div>'
@@ -750,6 +762,19 @@
       '<button class="btn btn-ghost" type="button" data-act="close-modal">إلغاء</button></div></form>' +
       '<button class="btn btn-danger btn-block mt" type="button" data-act="delete-student" data-id="' + esc(id) + '">حذف الطالب</button>';
   }
+  function forgotModal() {
+    return modalHead('استعادة كلمة سر الشيخ') +
+      '<div class="hint" style="margin-bottom:10px">اكتب اسم المستخدم وكود الشيخ اللي معاك، واختار كلمة سر جديدة.</div>' +
+      '<form data-form="forgot">' +
+        '<div class="field"><label for="fp-user">اسم المستخدم</label><input class="input" id="fp-user" name="username" dir="ltr" autocomplete="username" autocapitalize="none" spellcheck="false" value="' + esc(S.prefillUser || '') + '" required></div>' +
+        '<div class="field"><label for="fp-code">كود الشيخ</label><input class="input" id="fp-code" name="code" dir="ltr" autocomplete="off" placeholder="XXXXXXXX" required></div>' +
+        '<div class="field"><label for="fp-pass">كلمة السر الجديدة</label><input class="input" id="fp-pass" name="password" dir="ltr" autocomplete="new-password" placeholder="٦ حروف على الأقل" required></div>' +
+        '<div class="field"><label for="fp-pass2">تأكيد كلمة السر</label><input class="input" id="fp-pass2" name="password2" dir="ltr" autocomplete="new-password" placeholder="٦ حروف على الأقل" required></div>' +
+        '<div class="modal-actions"><button class="btn btn-primary" type="submit">تعيين كلمة السر</button>' +
+        '<button class="btn btn-ghost" type="button" data-act="close-modal">إلغاء</button></div>' +
+      '</form>' +
+      '<p class="hint" style="margin-top:10px">شغالة لحسابات الشيخ بس. كلمة سر الطالب بتتغير من الشيخ اللي مسؤول عنه.</p>';
+  }
   function resetPassModal(id) {
     var st = S.students.filter(function (s) { return s.id === id; })[0] || {};
     var acct = (S.accounts || {})[id];
@@ -930,6 +955,7 @@
       if (act === 'back') { go({ name: 'home', id: null }); return; }
       if (act === 'new-session') { openModal(sessionModal(el.getAttribute('data-id'))); return; }
       if (act === 'reset-pass') { openModal(resetPassModal(el.getAttribute('data-id'))); return; }
+      if (act === 'forgot') { openModal(forgotModal()); return; }
       if (act === 'new-assignment') {
         await ensureData();
         S.matns = await API.matnList();
@@ -1039,6 +1065,26 @@
         S.me = await API.me();
         await refresh();
         toast('تم حفظ اسم المستخدم: ' + uname);
+        return;
+      }
+
+      if (kind === 'forgot') {
+        var fu = normUsername(fd.get('username'));
+        var fc = String(fd.get('code') || '').trim();
+        var fp = String(fd.get('password') || '');
+        var fp2 = String(fd.get('password2') || '');
+        if (!USER_RE.test(fu)) { toast(badUsername()); return; }
+        if (!fc) { toast('اكتب كود الشيخ'); return; }
+        if (fp.length < 6) { toast('كلمة السر لازم ٦ حروف على الأقل'); return; }
+        if (fp !== fp2) { toast('كلمتين السر مش متطابقين'); return; }
+        await API.teacherResetPassword(fu, fc, fp);
+        S.prefillUser = fu;
+        S.err = '';
+        S.authTab = 'teacher';
+        S.authMode = 'signin';
+        closeModal();
+        render();
+        toast('تم تغيير كلمة السر. ادخل بالكلمة الجديدة.');
         return;
       }
 
