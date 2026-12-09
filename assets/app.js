@@ -299,7 +299,7 @@
         student_id: d.student_id, title: d.title, details: d.details || '', due_date: d.due_date || null
       };
       if (d.kind && d.kind !== 'free') {
-        ['kind', 'surah', 'ayah_from', 'ayah_to', 'rev_surah', 'rev_from', 'rev_to', 'hadith_no', 'matn_name', 'matn_from', 'matn_to'].forEach(function (k) {
+        ['kind', 'surah', 'ayah_from', 'ayah_to', 'rev_surah', 'rev_from', 'rev_to', 'hadith_no', 'matn_name', 'matn_from', 'matn_to', 'session_id'].forEach(function (k) {
           if (d[k] !== undefined && d[k] !== null && d[k] !== '') row[k] = d[k];
         });
       }
@@ -430,7 +430,6 @@
             (signup ? '<div class="field"><label for="f-phone">رقم الموبايل (اختياري)</label><input class="input" id="f-phone" name="phone" dir="ltr" inputmode="tel" placeholder="01xxxxxxxxx"></div>' : '') +
             '<button class="btn btn-primary btn-block" type="submit"' + (S.busy ? ' disabled' : '') + '>' + (S.busy ? '<span class="spin"></span>' : '') + (signup ? 'إنشاء الحساب' : 'دخول') + '</button>' +
           '</form>' +
-          (isTeacher && !signup ? '<div class="switch-line small"><button class="link-btn" type="button" data-act="forgot">نسيت كلمة السر؟</button></div>' : '') +
           (isTeacher
             ? '<div class="switch-line">' + (signup ? 'عندك حساب؟ ' : 'لسه معندك حساب؟ ') +
               '<button class="link-btn" type="button" data-act="auth-mode" data-mode="' + (signup ? 'signin' : 'signup') + '">' + (signup ? 'تسجيل الدخول' : 'إنشاء حساب') + '</button></div>'
@@ -521,8 +520,13 @@
           lastAtt +
         '</div>' +
         '<div class="chips">' +
-          (m.last && m.last.new_memorization ? '<span class="chip chip-gold">حفظ: ' + esc(m.last.new_memorization) + '</span>' : '<span class="chip chip-muted">مفيش حفظ مسجل</span>') +
-          (m.last && m.last.revision ? '<span class="chip">مراجعة: ' + esc(m.last.revision) + '</span>' : '') +
+          (function () {
+            var L = sessionLines(m.last);
+            var g = L.filter(function (x) { return x[0] === 'الحفظ الجديد'; })[0];
+            var r = L.filter(function (x) { return x[0] === 'المراجعة'; })[0];
+            return (g ? '<span class="chip chip-gold">حفظ: ' + esc(g[1]) + '</span>' : '<span class="chip chip-muted">مفيش حفظ مسجل</span>') +
+              (r ? '<span class="chip">مراجعة: ' + esc(r[1]) + '</span>' : '');
+          })() +
         '</div>' +
         '<div class="bar-line"><span>' + (m.total ? 'حضور ' + m.rate + '٪' : 'مفيش سجل') + '</span><span>' + (m.total ? m.total + ' جلسة' : '') + '</span></div>' +
         '<div class="bar"><i style="width:' + m.rate + '%"></i></div>' +
@@ -721,8 +725,7 @@
           (sessions.length ? '<div class="timeline">' + sessions.map(function (s) {
             return '<div class="tl-item">' +
               '<div class="tl-top"><span class="tl-date">' + fmtDate(s.session_date) + '</span>' + attendancePill(s.attendance) + '</div>' +
-              (s.new_memorization ? '<div class="tl-row"><b>الحفظ الجديد:</b><span>' + esc(s.new_memorization) + '</span></div>' : '') +
-              (s.revision ? '<div class="tl-row"><b>المراجعة:</b><span>' + esc(s.revision) + '</span></div>' : '') +
+              tlRows(s) +
               (s.notes ? '<div class="tl-note">' + esc(s.notes) + '</div>' : '') +
             '</div>';
           }).join('') + '</div>' : '<div class="empty"><strong>لسه مفيش جلسات</strong>سجّل أول جلسة للطالب.</div>') +
@@ -836,8 +839,7 @@
             (sessions.length ? '<div class="timeline">' + sessions.slice(0, 8).map(function (s) {
               return '<div class="tl-item">' +
                 '<div class="tl-top"><span class="tl-date">' + fmtDate(s.session_date) + '</span>' + attendancePill(s.attendance) + '</div>' +
-                (s.new_memorization ? '<div class="tl-row"><b>الحفظ الجديد:</b><span>' + esc(s.new_memorization) + '</span></div>' : '') +
-                (s.revision ? '<div class="tl-row"><b>المراجعة:</b><span>' + esc(s.revision) + '</span></div>' : '') +
+                tlRows(s) +
                 (s.notes ? '<div class="tl-note">' + esc(s.notes) + '</div>' : '') +
               '</div>';
             }).join('') + '</div>' : '<div class="empty"><strong>لسه مفيش جلسات</strong>أول ما تحضر هتلاقي سجلك هنا.</div>') +
@@ -905,6 +907,42 @@
         '<button class="btn btn-ghost" type="button" data-act="close-modal">إلغاء</button></div>' +
       '</form>';
   }
+  function buildSessionAssignment(fd) {
+    var num = function (k) { var v = parseInt(String(fd.get(k) || ''), 10); return isNaN(v) ? null : v; };
+    var A = { student_id: String(fd.get('student_id') || ''), kind: 'mixed', due_date: String(fd.get('sa_due_date') || ''), title: '' };
+    var parts = [];
+    var surah = num('sa_surah'), af = num('sa_ayah_from'), at = num('sa_ayah_to');
+    if (surah || af || at) {
+      if (!surah || !af || !at) throw new Error('الجديد: اختر السورة واكتب من آية وإلى آية.');
+      if (at < af) throw new Error('الجديد: رقم آية النهاية لازم يكون أكبر من أو يساوي البداية.');
+      if (at > DATA.surahs[surah - 1].ayat) throw new Error('سورة ' + surahName(surah) + ' عدد آياتها ' + DATA.surahs[surah - 1].ayat + ' بس.');
+      A.surah = surah; A.ayah_from = af; A.ayah_to = at;
+      parts.push(['الحفظ الجديد', 'سورة ' + surahName(surah) + ': ' + rangeText(af, at)]);
+    }
+    var rs = num('sa_rev_surah'), rf = num('sa_rev_from'), rt = num('sa_rev_to');
+    if (rs || rf || rt) {
+      if (!rs || !rf || !rt) throw new Error('المراجعة: اختر السورة واكتب من آية وإلى آية.');
+      if (rt < rf) throw new Error('المراجعة: آية النهاية لازم تكون بعد البداية.');
+      if (rt > DATA.surahs[rs - 1].ayat) throw new Error('المراجعة: سورة ' + surahName(rs) + ' عدد آياتها ' + DATA.surahs[rs - 1].ayat + ' بس.');
+      A.rev_surah = rs; A.rev_from = rf; A.rev_to = rt;
+      parts.push(['المراجعة', 'سورة ' + surahName(rs) + ': ' + rangeText(rf, rt)]);
+    }
+    var mn = String(fd.get('sa_matn_name') || '').trim();
+    var mf = String(fd.get('sa_matn_from') || '').trim();
+    var mt = String(fd.get('sa_matn_to') || '').trim();
+    if (mn || mf || mt) {
+      if (!mn || !mf || !mt) throw new Error('المتن: اكتب الاسم ومن وإلى.');
+      A.matn_name = mn; A.matn_from = mf; A.matn_to = mt;
+      parts.push(['متن', mn + ': من ' + mf + ' إلى ' + mt]);
+    }
+    var h = num('sa_hadith_no');
+    if (h) { A.hadith_no = h; parts.push(['حديث', 'رقم ' + h + ': ' + hadithTitle(h)]); }
+    if (!parts.length) return null;
+    A.title = parts.map(function (p) { return p[0] + ': ' + p[1]; }).join(' • ');
+    A.details = String(fd.get('sa_details') || '').trim();
+    return A;
+  }
+
   function buildAssignment(fd, p) {
     p = p || '';
     var kind = String(fd.get(p + 'kind') || 'free');
@@ -956,36 +994,24 @@
             '<option value="present">حاضر</option><option value="absent">غائب</option><option value="excused">بعذر</option>' +
           '</select></div>' +
         '</div>' +
-        '<div class="field"><label for="x-new">الحفظ الجديد</label><input class="input" id="x-new" name="new_memorization" placeholder="مثال: سورة البقرة ١-٢٠"></div>' +
-        '<div class="field"><label for="x-rev">المراجعة</label><input class="input" id="x-rev" name="revision" placeholder="مثال: الجزء الأول"></div>' +
         '<div class="field"><label for="x-notes">ملاحظات</label><textarea class="textarea" id="x-notes" name="notes" placeholder="اختياري"></textarea></div>' +
         '<div class="card-title" style="margin:16px 0 4px">واجب الجلسة</div>' +
-        '<div class="hint" style="margin-bottom:8px">اختياري: لو عايز تحدد واجب بعد الجلسة.</div>' +
-        '<div class="field"><label for="s-a-kind">نوع الواجب</label><select class="select" id="s-a-kind" name="sa_kind" data-act="a-kind">' +
-          '<option value="none">بدون واجب</option><option value="quran">قرآن</option><option value="hadith">حديث</option><option value="matn">متن</option><option value="free">واجب حر (نص)</option></select></div>' +
-        '<div data-sec="quran" hidden>' +
-          '<div class="field"><label for="s-a-surah">السورة</label><select class="select" id="s-a-surah" name="sa_surah">' + surahOptions() + '</select></div>' +
-          '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div class="field"><label for="s-a-af">من آية</label><input class="input" id="s-a-af" name="sa_ayah_from" type="number" min="1" inputmode="numeric"></div>' +
-          '<div class="field"><label for="s-a-at">إلى آية</label><input class="input" id="s-a-at" name="sa_ayah_to" type="number" min="1" inputmode="numeric"></div></div>' +
-          '<div class="hint" style="margin:6px 0">مراجعة (اختياري)</div>' +
-          '<div class="field"><label for="s-a-rsurah">سورة المراجعة</label><select class="select" id="s-a-rsurah" name="sa_rev_surah">' + surahOptions() + '</select></div>' +
-          '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div class="field"><label for="s-a-rf">من آية</label><input class="input" id="s-a-rf" name="sa_rev_from" type="number" min="1" inputmode="numeric"></div>' +
-          '<div class="field"><label for="s-a-rt">إلى آية</label><input class="input" id="s-a-rt" name="sa_rev_to" type="number" min="1" inputmode="numeric"></div></div>' +
-        '</div>' +
-        '<div data-sec="hadith" hidden><div class="field"><label for="s-a-hadith">رقم الحديث (الأربعين النووية)</label><select class="select" id="s-a-hadith" name="sa_hadith_no"><option value="">اختر الحديث</option>' +
-          DATA.hadiths.map(function (h) { return '<option value="' + h.n + '">' + h.n + '. ' + esc(h.title) + '</option>'; }).join('') + '</select></div></div>' +
-        '<div data-sec="matn" hidden>' +
-          '<div class="field"><label for="s-a-matn">اسم المتن</label><input class="input" id="s-a-matn" name="sa_matn_name" list="matn-dl-s" placeholder="اكتب الاسم أو اختر من قائمتك" autocomplete="off">' +
-            '<datalist id="matn-dl-s">' + (S.matns || []).map(function (m) { return '<option value="' + esc(m.name) + '"></option>'; }).join('') + '</datalist></div>' +
-          '<label class="hint" style="display:flex;gap:8px;align-items:center;margin:0 0 8px"><input type="checkbox" name="sa_save_matn" checked> احفظ الاسم في قائمتي</label>' +
-          '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div class="field"><label for="s-a-mf">من</label><input class="input" id="s-a-mf" name="sa_matn_from" placeholder="مثال: ١"></div>' +
-          '<div class="field"><label for="s-a-mt">إلى</label><input class="input" id="s-a-mt" name="sa_matn_to" placeholder="مثال: ١٠"></div></div>' +
-        '</div>' +
-        '<div data-sec="free" hidden><div class="field"><label for="s-a-title">الواجب</label><input class="input" id="s-a-title" name="sa_title" placeholder="مثال: حفظ سورة الملك ١-١٥"></div></div>' +
-        '<div data-when="has" hidden>' +
-          '<div class="field"><label for="s-a-details">تفاصيل الواجب</label><textarea class="textarea" id="s-a-details" name="sa_details" placeholder="اختياري"></textarea></div>' +
-          '<div class="field"><label for="s-a-due">تاريخ التسليم</label><input class="input" id="s-a-due" name="sa_due_date" type="date"></div>' +
-        '</div>' +
+        '<div class="hint" style="margin-bottom:10px">اختياري: املا اللي تحبه، وينفع أكتر من واحد مع بعض.</div>' +
+        '<div class="field"><label for="s-a-surah">جديد — السورة</label><select class="select" id="s-a-surah" name="sa_surah">' + surahOptions() + '</select></div>' +
+        '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div class="field"><label for="s-a-af">من آية</label><input class="input" id="s-a-af" name="sa_ayah_from" type="number" min="1" inputmode="numeric"></div>' +
+        '<div class="field"><label for="s-a-at">إلى آية</label><input class="input" id="s-a-at" name="sa_ayah_to" type="number" min="1" inputmode="numeric"></div></div>' +
+        '<div class="field" style="margin-top:12px"><label for="s-a-rsurah">مراجعة — السورة</label><select class="select" id="s-a-rsurah" name="sa_rev_surah">' + surahOptions() + '</select></div>' +
+        '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div class="field"><label for="s-a-rf">من آية</label><input class="input" id="s-a-rf" name="sa_rev_from" type="number" min="1" inputmode="numeric"></div>' +
+        '<div class="field"><label for="s-a-rt">إلى آية</label><input class="input" id="s-a-rt" name="sa_rev_to" type="number" min="1" inputmode="numeric"></div></div>' +
+        '<div class="field" style="margin-top:12px"><label for="s-a-matn">متن — الاسم</label><input class="input" id="s-a-matn" name="sa_matn_name" list="matn-dl-s" placeholder="اكتب الاسم أو اختر من قائمتك" autocomplete="off">' +
+          '<datalist id="matn-dl-s">' + (S.matns || []).map(function (m) { return '<option value="' + esc(m.name) + '"></option>'; }).join('') + '</datalist></div>' +
+        '<label class="hint" style="display:flex;gap:8px;align-items:center;margin:0 0 8px"><input type="checkbox" name="sa_save_matn" checked> احفظ الاسم في قائمتي</label>' +
+        '<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div class="field"><label for="s-a-mf">من</label><input class="input" id="s-a-mf" name="sa_matn_from" placeholder="مثال: ١"></div>' +
+        '<div class="field"><label for="s-a-mt">إلى</label><input class="input" id="s-a-mt" name="sa_matn_to" placeholder="مثال: ١٠"></div></div>' +
+        '<div class="field" style="margin-top:12px"><label for="s-a-hadith">حديث — الرقم (الأربعين النووية)</label><select class="select" id="s-a-hadith" name="sa_hadith_no"><option value="">بدون</option>' +
+          DATA.hadiths.map(function (h) { return '<option value="' + h.n + '">' + h.n + '. ' + esc(h.title) + '</option>'; }).join('') + '</select></div>' +
+        '<div class="field"><label for="s-a-details">تفاصيل</label><textarea class="textarea" id="s-a-details" name="sa_details" placeholder="اختياري"></textarea></div>' +
+        '<div class="field"><label for="s-a-due">تاريخ التسليم</label><input class="input" id="s-a-due" name="sa_due_date" type="date"></div>' +
         '<div class="modal-actions"><button class="btn btn-primary" type="submit">حفظ الجلسة</button>' +
         '<button class="btn btn-ghost" type="button" data-act="close-modal">إلغاء</button></div>' +
       '</form>';
@@ -1020,7 +1046,51 @@
     return '';
   }
   var GRADES = ['ممتاز', 'جيد جدًا', 'جيد', 'مقبول', 'يحتاج إلى إعادة'];
+  function asgParts(a) {
+    var out = [];
+    if (a.surah && a.ayah_from && a.ayah_to) out.push(['الحفظ الجديد', 'سورة ' + (surahName(a.surah) || ('رقم ' + a.surah)) + ': ' + rangeText(a.ayah_from, a.ayah_to)]);
+    if (a.rev_surah && a.rev_from && a.rev_to) out.push(['المراجعة', 'سورة ' + (surahName(a.rev_surah) || ('رقم ' + a.rev_surah)) + ': ' + rangeText(a.rev_from, a.rev_to)]);
+    if (a.matn_name) out.push(['متن', a.matn_name + (a.matn_from && a.matn_to ? ': من ' + a.matn_from + ' إلى ' + a.matn_to : '')]);
+    if (a.hadith_no) out.push(['حديث', 'رقم ' + a.hadith_no + ': ' + hadithTitle(a.hadith_no)]);
+    return out;
+  }
+
+  function sessionLines(s) {
+    var out = [];
+    if (!s) return out;
+    (S.assignments || []).forEach(function (a) {
+      if (a.session_id && s.id && a.session_id === s.id) out = out.concat(asgParts(a));
+    });
+    if (s.new_memorization) out.push(['الحفظ الجديد', s.new_memorization]);
+    if (s.revision) out.push(['المراجعة', s.revision]);
+    return out;
+  }
+
+  function tlRows(s) {
+    return sessionLines(s).map(function (p) {
+      return '<div class="tl-row"><b>' + p[0] + ':</b><span>' + esc(p[1]) + '</span></div>';
+    }).join('');
+  }
+
   function asgHtml(a) {
+    if (a.kind === 'mixed') {
+      var parts = asgParts(a);
+      var plines = String(a.details || '').split('\n').map(function (l) { return l.trim(); }).filter(Boolean);
+      var ph = '<div class="asg-new">' +
+        (parts.length
+          ? '<span class="asg-lbl">' + esc(parts[0][0]) + '</span><div class="asg-t">' + esc(parts[0][1]) + '</div>'
+          : '<div class="asg-t">' + esc(a.title) + '</div>') + '</div>';
+      parts.slice(1).forEach(function (p) {
+        ph += '<div class="asg-rev"><span class="asg-lbl asg-lbl-rev">' + esc(p[0]) + '</span><div class="asg-rt">' + esc(p[1]) + '</div></div>';
+      });
+      if (plines.length) ph += '<div class="d" style="white-space:pre-line">' + esc(plines.join('\n')) + '</div>';
+      if (a.due_date) ph += '<div class="d">التسليم: ' + fmtDate(a.due_date) + '</div>';
+      if (a.eval_grade || a.eval_note) {
+        ph += '<div class="asg-eval"><div class="asg-eh">تقييم الشيخ' + (a.eval_grade ? ': <b>' + esc(a.eval_grade) + '</b>' : '') + '</div>' +
+          (a.eval_note ? '<div class="asg-en">' + esc(a.eval_note) + '</div>' : '') + '</div>';
+      }
+      return ph;
+    }
     var lines = String(a.details || '').split('\n').map(function (l) { return l.trim(); }).filter(Boolean);
     var rev = '';
     if (a.kind === 'quran' && a.rev_surah && a.rev_from && a.rev_to) {
@@ -1161,7 +1231,6 @@
         toast(isOn ? 'تم إيقاف الحساب' : 'تم تفعيل الحساب');
         return;
       }
-      if (act === 'forgot') { openModal(forgotModal()); return; }
       if (act === 'new-assignment') {
         await ensureData();
         S.matns = await API.matnList();
@@ -1277,81 +1346,20 @@
         return;
       }
 
-      if (kind === 'forgot') {
-        var fu = normUsername(fd.get('username'));
-        var fc = String(fd.get('code') || '').trim();
-        var fp = String(fd.get('password') || '');
-        var fp2 = String(fd.get('password2') || '');
-        if (!USER_RE.test(fu)) { toast(badUsername()); return; }
-        if (!fc) { toast('اكتب كود الشيخ'); return; }
-        if (fp.length < 6) { toast('كلمة السر لازم ٦ حروف على الأقل'); return; }
-        if (fp !== fp2) { toast('كلمتين السر مش متطابقين'); return; }
-        await API.teacherResetPassword(fu, fc, fp);
-        S.prefillUser = fu;
-        S.err = '';
-        S.authTab = 'teacher';
-        S.authMode = 'signin';
-        closeModal();
-        render();
-        toast('تم تغيير كلمة السر. ادخل بالكلمة الجديدة.');
-        return;
-      }
-
-      if (kind === 'new-account') {
-        var acId = form.getAttribute('data-id');
-        var acSt = S.students.filter(function (s) { return s.id === acId; })[0] || {};
-        var acUser = normUsername(fd.get('username'));
-        var acPass = String(fd.get('password') || '');
-        if (!USER_RE.test(acUser)) { toast(badUsername()); return; }
-        if (acPass.length < 6) { toast('كلمة السر لازم ٦ حروف على الأقل'); return; }
-        await API.createStudentAccount({ username: acUser, password: acPass, full_name: acSt.full_name, join_code: acSt.join_code });
-        closeModal();
-        await refresh();
-        toast('تم إنشاء حساب الطالب: ' + acUser);
-        return;
-      }
-
-      if (kind === 'reset-pass') {
-        var rpPass = String(fd.get('password') || '');
-        if (rpPass.length < 6) { toast('كلمة السر لازم ٦ حروف على الأقل'); return; }
-        await API.resetStudentPassword(form.getAttribute('data-id'), rpPass);
-        closeModal();
-        toast('تم تغيير كلمة السر');
-        return;
-      }
-
-      if (kind === 'student') {
-        await API.createStudent({
-          full_name: String(fd.get('full_name') || '').trim(), phone: String(fd.get('phone') || '').trim(),
-          level: String(fd.get('level') || 'مبتدئ'), notes: String(fd.get('notes') || '').trim()
-        });
-        closeModal(); await refresh(); toast('تمت إضافة الطالب'); return;
-      }
-      if (kind === 'student-edit') {
-        await API.updateStudent(form.getAttribute('data-id'), {
-          full_name: String(fd.get('full_name') || '').trim(), phone: String(fd.get('phone') || '').trim(),
-          level: String(fd.get('level') || 'مبتدئ'), notes: String(fd.get('notes') || '').trim()
-        });
-        closeModal(); await refresh(); toast('تم الحفظ'); return;
-      }
       if (kind === 'session') {
         var sid = String(fd.get('student_id') || '');
-        var aKind = String(fd.get('sa_kind') || 'none');
-        var A = null;
-        if (aKind && aKind !== 'none') {
-          await ensureData();
-          A = buildAssignment(fd, 'sa_');
-          A.student_id = sid;
-        }
-        await API.createSession({
+        await ensureData();
+        var A = buildSessionAssignment(fd);
+        if (A) A.student_id = sid;
+        var sess = await API.createSession({
           student_id: sid, session_date: String(fd.get('session_date') || todayISO()),
           attendance: String(fd.get('attendance') || 'present'),
-          new_memorization: String(fd.get('new_memorization') || '').trim(),
-          revision: String(fd.get('revision') || '').trim(), notes: String(fd.get('notes') || '').trim()
+          notes: String(fd.get('notes') || '').trim()
         });
         if (A) {
+          if (sess && sess.id) A.session_id = sess.id;
           await API.createAssignment(A);
-          if (A.kind === 'matn' && fd.get('sa_save_matn')) { try { await API.saveMatn(A.matn_name); } catch (e2) {} }
+          if (A.matn_name && fd.get('sa_save_matn')) { try { await API.saveMatn(A.matn_name); } catch (e2) {} }
         }
         closeModal(); await refresh(); toast(A ? 'تم تسجيل الجلسة وإضافة الواجب' : 'تم تسجيل الجلسة'); return;
       }
