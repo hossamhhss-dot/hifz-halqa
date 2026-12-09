@@ -101,6 +101,9 @@
     if (/too_many_attempts/i.test(m)) return 'محاولات كتير غلط. استنى ربع ساعة وجرّب تاني.';
     if (/password_short/i.test(m)) return 'كلمة المرور قصيرة، لازم ٦ حروف على الأقل.';
     if (/not_allowed/i.test(m)) return 'مش مسموح لك بتغيير كلمة سر الطالب ده.';
+    if (/not_teacher/i.test(m)) return 'الحساب ده مش حساب شيخ.';
+    if (/self_not_allowed/i.test(m)) return 'مش مسموح توقف حسابك انت.';
+    if (/bad_name/i.test(m)) return 'اكتب اسم الشيخ.';
     if (/join_failed/i.test(m)) return 'الحساب اتعمل بس مش قادر أربطه بالحلقة. جرّب تاني.';
     if (/Password should be at least/i.test(m)) return 'كلمة المرور قصيرة، لازم ٦ حروف على الأقل.';
     if (/Email not confirmed/i.test(m)) return 'لازم تأكيد البريد أولاً.';
@@ -121,7 +124,7 @@
       var p = await c.from('profiles').select('*').eq('id', user.id).maybeSingle();
       if (p.error) throw p.error;
       if (!p.data) return null;
-      var me = { id: user.id, email: user.email, role: p.data.role, full_name: p.data.full_name, phone: p.data.phone, username: p.data.username || null };
+      var me = { id: user.id, email: user.email, role: p.data.role, full_name: p.data.full_name, phone: p.data.phone, username: p.data.username || null, status: p.data.status || 'active', is_admin: !!p.data.is_admin };
       if (me.role === 'student') {
         var st = await c.from('students').select('*').eq('user_id', user.id).maybeSingle();
         if (st.data) { me.student_id = st.data.id; me.join_code = st.data.join_code; }
@@ -301,6 +304,35 @@
         });
       }
       var r = await c.from('assignments').insert(row).select().single();
+      if (r.error) throw r.error;
+      return r.data;
+    },
+
+    adminTeachers: async function () {
+      if (DEMO) return [];
+      var c = await sb();
+      var r = await c.rpc('admin_teachers');
+      if (r.error) throw r.error;
+      return r.data || [];
+    },
+
+    adminCreateTeacher: async function (name, username, password) {
+      var c = await sb();
+      var r = await c.rpc('admin_create_teacher', { p_name: name, p_username: username, p_password: password });
+      if (r.error) throw r.error;
+      return r.data;
+    },
+
+    adminResetTeacherPassword: async function (id, password) {
+      var c = await sb();
+      var r = await c.rpc('admin_reset_teacher_password', { p_user: id, p_password: password });
+      if (r.error) throw r.error;
+      return true;
+    },
+
+    adminSetTeacherStatus: async function (id, active) {
+      var c = await sb();
+      var r = await c.rpc('admin_set_teacher_status', { p_user: id, p_active: active });
       if (r.error) throw r.error;
       return r.data;
     },
@@ -522,6 +554,87 @@
       '</ul></div>';
   }
 
+  function suspendedView() {
+    return '<div class="auth"><div class="auth-card"><div class="card">' +
+      '<h2>الحساب موقوف</h2>' +
+      '<p class="card-sub">الحساب ده موقوف دلوقتي. بياناتك وبيانات طلابك محفوظة زي ما هي، وترجع زي ما كانت أول ما الحساب يترجّع.</p>' +
+      '<p class="hint">كلّم الشيخ بلال عشان يرجّع الحساب.</p>' +
+      '<button class="btn btn-ghost btn-block mt" data-act="logout">خروج</button>' +
+    '</div></div></div>';
+  }
+
+  function statusPill(on) {
+    return '<span style="font-size:12px;padding:2px 9px;border-radius:999px;white-space:nowrap;' +
+      (on ? 'background:#e7f5ec;color:#1e7d43' : 'background:#fdecec;color:#b42318') + '">' + (on ? 'شغال' : 'موقوف') + '</span>';
+  }
+
+  function teacherRow(t) {
+    var on = t.status === 'active';
+    return '<div class="card" style="margin:0">' +
+      '<div style="display:flex;gap:10px;align-items:center">' +
+        '<div class="avatar">' + esc(initial(t.full_name || t.username || '؟')) + '</div>' +
+        '<div style="flex:1;min-width:0">' +
+          '<div style="font-weight:700">' + esc(t.full_name || '') +
+            (t.is_admin ? ' <span style="font-size:11px;padding:1px 7px;border-radius:999px;background:#f3ecd8;color:#7a5c12">مدير</span>' : '') + '</div>' +
+          '<div class="hint" dir="ltr" style="text-align:right">' + esc(t.username || '—') + '</div>' +
+        '</div>' + statusPill(on) +
+      '</div>' +
+      '<div class="hint" style="margin-top:8px">' + (t.students || 0) + ' طالب' +
+        (t.last_sign_in_at ? ' • آخر دخول: ' + esc(fmtDate(t.last_sign_in_at)) : ' • لسه ما دخلش') + '</div>' +
+      (t.is_admin ? '<div class="hint" style="margin-top:8px">ده حسابك انت. مش بيتوقف من هنا.</div>' :
+        '<div class="row mt">' +
+          '<button class="btn btn-ghost btn-sm" data-act="admin-pass" data-id="' + esc(t.id) + '">' + ICON.key + ' كلمة السر</button>' +
+          '<button class="btn ' + (on ? 'btn-ghost' : 'btn-gold') + ' btn-sm" data-act="admin-toggle" data-id="' + esc(t.id) + '" data-active="' + (on ? '1' : '0') + '">' + (on ? 'إيقاف الحساب' : 'تفعيل الحساب') + '</button>' +
+        '</div>') +
+    '</div>';
+  }
+
+  function adminView() {
+    var ts = S.teachers || [];
+    var active = ts.filter(function (t) { return t.status === 'active'; }).length;
+    return '' +
+      '<header class="topbar"><div class="topbar-inner">' +
+        '<div class="topbar-top">' +
+          '<button class="btn btn-ghost btn-sm" data-act="back" title="رجوع">' + ICON.back + '</button>' +
+          '<div style="flex:1;min-width:0"><h1>إدارة الشيوخ</h1><div class="sub">إضافة حساب، كلمة سر، إيقاف وتفعيل</div></div>' +
+          '<button class="btn btn-ghost btn-sm" data-act="logout" title="خروج">' + ICON.logout + '</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="stats">' +
+        '<div class="stat"><div class="k">حسابات الشيوخ</div><div class="v">' + ts.length + '</div></div>' +
+        '<div class="stat"><div class="k">شغالة</div><div class="v">' + active + '</div></div>' +
+        '<div class="stat"><div class="k">موقوفة</div><div class="v">' + (ts.length - active) + '</div></div>' +
+      '</div>' +
+      '<div class="card">' +
+        '<div class="card-title">' + ICON.plus + ' شيخ جديد</div>' +
+        '<div class="card-sub">الحساب بيتعمل على طول، من غير بريد ولا كود.</div>' +
+        '<form data-form="admin-create" style="margin-top:10px">' +
+          '<div class="field"><label for="t-name">الاسم</label><input class="input" id="t-name" name="full_name" placeholder="الشيخ أحمد محمود" required></div>' +
+          '<div class="field"><label for="t-user">اسم المستخدم</label><input class="input" id="t-user" name="username" dir="ltr" autocomplete="off" placeholder="ahmed_01" required>' +
+            '<div class="hint">حروف إنجليزية صغيرة أو أرقام أو _ ، من ٣ لـ ٢٠ حرف.</div></div>' +
+          '<div class="field"><label for="t-pass">كلمة السر</label><input class="input" id="t-pass" name="password" dir="ltr" autocomplete="new-password" placeholder="٦ حروف على الأقل" required>' +
+            '<div class="hint">ادّيها للشيخ بنفسك.</div></div>' +
+          '<button class="btn btn-primary btn-block" type="submit">إضافة الشيخ</button>' +
+        '</form>' +
+      '</div>' +
+      '<div class="section-head"><h2>' + ICON.users + ' حسابات الشيوخ</h2><span class="count">' + ts.length + '</span></div>' +
+      (ts.length
+        ? '<div class="students">' + ts.map(teacherRow).join('') + '</div>'
+        : '<div class="card"><div class="empty"><strong>مفيش شيوخ بعد</strong>ابدأ بإضافة أول شيخ من الفورم فوق.</div></div>') +
+      '<div class="hint mt">إيقاف الحساب بيقطع دخوله فورًا ويمنعه من قراءة أو كتابة أي بيانات. طلابه وجلساتهم وواجباتهم بتفضل زي ما هي، وترجع زي ما كانت أول ما ترجّعه.</div>';
+  }
+
+  function adminPassModal(t) {
+    return modalHead('كلمة سر جديدة') +
+      '<div class="hint" style="margin-bottom:10px">الشيخ: ' + esc(t.full_name || '') + ' • <b dir="ltr">' + esc(t.username || '') + '</b></div>' +
+      '<form data-form="admin-pass" data-id="' + esc(t.id) + '">' +
+        '<div class="field"><label for="ap-pass">كلمة السر الجديدة</label><input class="input" id="ap-pass" name="password" dir="ltr" autocomplete="new-password" placeholder="٦ حروف على الأقل" required>' +
+        '<div class="hint">ادّيها للشيخ. أي جلسة مفتوحة له بتتقفل.</div></div>' +
+        '<div class="modal-actions"><button class="btn btn-primary" type="submit">حفظ</button>' +
+        '<button class="btn btn-ghost" type="button" data-act="close-modal">إلغاء</button></div>' +
+      '</form>';
+  }
+
   function teacherView() {
     var t = teacherStats();
     var q = (S.q || '').trim();
@@ -542,6 +655,7 @@
         '<div class="topbar-actions">' +
           '<button class="btn btn-gold" data-act="new-student">' + ICON.plus + ' إضافة طالب</button>' +
           '<button class="btn btn-ghost" data-act="new-session">' + ICON.calendar + ' تسجيل جلسة</button>' +
+          (S.me.is_admin ? '<button class="btn btn-ghost" data-act="admin">' + ICON.users + ' إدارة الشيوخ</button>' : '') +
         '</div>' +
       '</div></header>' +
 
@@ -974,7 +1088,9 @@
   function render() {
     if (!S.me) { app.innerHTML = authView(); return; }
     if (!DEMO && !S.me.username) { app.innerHTML = usernameView(); return; }
+    if (S.me.status === 'suspended') { app.innerHTML = suspendedView(); return; }
     if (S.me.role === 'teacher') {
+      if (S.route.name === 'admin' && S.me.is_admin) { app.innerHTML = adminView(); return; }
       app.innerHTML = S.route.name === 'student' ? detailView(S.route.id) : teacherView();
     } else {
       app.innerHTML = studentView();
@@ -998,6 +1114,8 @@
     }
     render();
   }
+
+  async function loadTeachers() { S.teachers = await API.adminTeachers(); }
 
   function go(route) { S.route = route; render(); window.scrollTo(0, 0); }
 
@@ -1028,6 +1146,21 @@
         openModal(sessionModal(el.getAttribute('data-id'))); return;
       }
       if (act === 'reset-pass') { openModal(resetPassModal(el.getAttribute('data-id'))); return; }
+      if (act === 'admin') { await loadTeachers(); go({ name: 'admin', id: null }); return; }
+      if (act === 'admin-pass') {
+        var at = (S.teachers || []).filter(function (x) { return x.id === el.getAttribute('data-id'); })[0];
+        if (at) openModal(adminPassModal(at));
+        return;
+      }
+      if (act === 'admin-toggle') {
+        var tid = el.getAttribute('data-id');
+        var isOn = el.getAttribute('data-active') === '1';
+        if (!confirm(isOn ? 'إيقاف حساب الشيخ؟ هيتقفل فورًا وكل جلساته المفتوحة هتقطع.' : 'تفعيل حساب الشيخ تاني؟')) return;
+        await API.adminSetTeacherStatus(tid, !isOn);
+        await loadTeachers(); render();
+        toast(isOn ? 'تم إيقاف الحساب' : 'تم تفعيل الحساب');
+        return;
+      }
       if (act === 'forgot') { openModal(forgotModal()); return; }
       if (act === 'new-assignment') {
         await ensureData();
@@ -1228,6 +1361,21 @@
         await API.createAssignment(A);
         if (A.kind === 'matn' && fd.get('save_matn')) { try { await API.saveMatn(A.matn_name); } catch (e2) {} }
         closeModal(); await refresh(); toast('تمت إضافة الواجب'); return;
+      }
+      if (kind === 'admin-create') {
+        var tname = String(fd.get('full_name') || '').trim();
+        var tuser = String(fd.get('username') || '').trim().toLowerCase();
+        var tpass = String(fd.get('password') || '');
+        await API.adminCreateTeacher(tname, tuser, tpass);
+        await loadTeachers(); render();
+        toast('تمت إضافة الشيخ. ادّيه اسم المستخدم وكلمة السر.');
+        return;
+      }
+      if (kind === 'admin-pass') {
+        await API.adminResetTeacherPassword(form.getAttribute('data-id'), String(fd.get('password') || ''));
+        closeModal(); await loadTeachers(); render();
+        toast('تم تغيير كلمة السر');
+        return;
       }
       if (kind === 'eval') {
         await API.evaluateAssignment(form.getAttribute('data-id'), String(fd.get('eval_grade') || ''), String(fd.get('eval_note') || '').trim());
