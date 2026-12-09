@@ -1375,6 +1375,46 @@
         return;
       }
 
+      if (kind === 'student') {
+        var ns = {
+          full_name: String(fd.get('full_name') || '').trim(),
+          phone: String(fd.get('phone') || '').trim(),
+          level: String(fd.get('level') || 'مبتدئ'),
+          notes: String(fd.get('notes') || '').trim()
+        };
+        if (!ns.full_name) { toast('اكتب اسم الطالب'); return; }
+        await API.createStudent(ns);
+        closeModal(); await refresh(); toast('تمت إضافة الطالب'); return;
+      }
+      if (kind === 'student-edit') {
+        var es = {
+          full_name: String(fd.get('full_name') || '').trim(),
+          phone: String(fd.get('phone') || '').trim(),
+          level: String(fd.get('level') || 'مبتدئ'),
+          notes: String(fd.get('notes') || '').trim()
+        };
+        if (!es.full_name) { toast('اكتب اسم الطالب'); return; }
+        await API.updateStudent(form.getAttribute('data-id'), es);
+        closeModal(); await refresh(); toast('تم حفظ بيانات الطالب'); return;
+      }
+      if (kind === 'new-account') {
+        var un = normUsername(fd.get('username'));
+        var pw = String(fd.get('password') || '');
+        var sid2 = form.getAttribute('data-id');
+        var stu = (S.students || []).filter(function (x) { return x.id === sid2; })[0] || {};
+        if (!USER_RE.test(un)) { toast(badUsername()); return; }
+        if (pw.length < 6) { toast('كلمة السر لازم ٦ حروف على الأقل'); return; }
+        await API.createStudentAccount({ username: un, password: pw, full_name: stu.full_name || '', join_code: stu.join_code || '' });
+        await refresh();
+        toast('تم إنشاء حساب الطالب: ' + un);
+        return;
+      }
+      if (kind === 'reset-pass') {
+        var rpw = String(fd.get('password') || '');
+        if (rpw.length < 6) { toast('كلمة السر لازم ٦ حروف على الأقل'); return; }
+        await API.resetStudentPassword(form.getAttribute('data-id'), rpw);
+        closeModal(); toast('تم تغيير كلمة السر'); return;
+      }
       if (kind === 'session') {
         var sid = String(fd.get('student_id') || '');
         await ensureData();
