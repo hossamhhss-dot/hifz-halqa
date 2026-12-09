@@ -597,7 +597,8 @@
       '</div>' +
       '<div class="hint" style="margin-top:8px">' + (t.students || 0) + ' طالب' +
         (t.last_sign_in_at ? ' • آخر دخول: ' + esc(fmtDate(t.last_sign_in_at)) : ' • لسه ما دخلش') + '</div>' +
-      (t.is_admin ? '<div class="hint" style="margin-top:8px">ده حسابك انت. مش بيتوقف من هنا.</div>' :
+      (t.is_admin ? '<div class="hint" style="margin-top:8px">ده حسابك انت، ومش بيتغير من هنا.</div>' +
+          '<div class="hint" style="margin-top:4px">كلمة السر بتتغير من زرار «تغيير كلمة السر» في الشاشة الرئيسية، والإيقاف مش بينطبق على حسابك.' +
         '<div class="row mt">' +
           '<button class="btn btn-ghost btn-sm" data-act="admin-pass" data-id="' + esc(t.id) + '">' + ICON.key + ' كلمة السر</button>' +
           '<button class="btn ' + (on ? 'btn-ghost' : 'btn-gold') + ' btn-sm" data-act="admin-toggle" data-id="' + esc(t.id) + '" data-active="' + (on ? '1' : '0') + '">' + (on ? 'إيقاف الحساب' : 'تفعيل الحساب') + '</button>' +
