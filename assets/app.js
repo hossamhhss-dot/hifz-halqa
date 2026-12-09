@@ -343,6 +343,7 @@
     logout: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 12H4"/><path d="M8 8l-4 4 4 4"/><path d="M12 4h6a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/></svg>',
     calendar: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="16" rx="3"/><path d="M8 3v4M16 3v4M3.5 10h17"/></svg>',
     check: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l5 5 11-11"/></svg>',
+    key: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="12" r="4"/><path d="M12 12h9M18 12v4M15 12v3"/></svg>',
     edit: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4l10-10a2.8 2.8 0 0 0-4-4L4 16z"/></svg>'
   };
 
@@ -571,6 +572,7 @@
         '</div>' +
         '<div class="actions">' +
           '<button class="btn btn-primary btn-sm" data-act="new-session" data-id="' + esc(id) + '">' + ICON.calendar + ' تسجيل جلسة</button>' +
+          (st.user_id ? '<button class="btn btn-gold btn-sm" data-act="reset-pass" data-id="' + esc(id) + '">' + ICON.key + ' كلمة السر</button>' : '') +
           '<button class="btn btn-ghost btn-sm" data-act="edit-student" data-id="' + esc(id) + '">' + ICON.edit + ' تعديل</button>' +
         '</div>' +
       '</div>' +
@@ -599,16 +601,16 @@
         '<div class="stack">' +
           '<div class="card">' +
             '<div class="card-title">حساب الطالب</div>' +
-            (st.user_id && acct
-              ? '<div class="card-sub">الطالب بيدخل باسم المستخدم ده.</div>' +
-                '<div class="code-box"><span>' + esc(acct) + '</span>' +
-                  '<button type="button" data-act="copy-code" data-code="' + esc(acct) + '">نسخ</button></div>' +
+            (st.user_id
+              ? (acct
+                  ? '<div class="card-sub">الطالب بيدخل باسم المستخدم ده.</div>' +
+                    '<div class="code-box"><span>' + esc(acct) + '</span>' +
+                      '<button type="button" data-act="copy-code" data-code="' + esc(acct) + '">نسخ</button></div>'
+                  : '<div class="card-sub">الطالب لسه بيدخل بالبريد القديم. أول ما يدخل هيتطلب منه يختار اسم مستخدم.</div>') +
                 '<div class="pill pill-ok" style="margin-top:10px">الحساب متفعّل</div>' +
-                '<button class="btn btn-ghost btn-block mt" type="button" data-act="reset-pass" data-id="' + esc(id) + '">تغيير كلمة السر</button>'
-              : st.user_id
-                ? '<div class="card-sub">الحساب متفعّل، بس لسه مختارش اسم مستخدم. أول ما يدخل هيتطلب منه يختار واحد.</div>' +
-                  '<div class="pill pill-ok" style="margin-top:6px">الحساب متفعّل</div>'
-                : '<div class="card-sub">اعمل للطالب حساب باسم مستخدم وكلمة سر وادّيهم له. مفيش بريد ولا تفعيل.</div>' +
+                '<button class="btn btn-gold btn-block mt" type="button" data-act="reset-pass" data-id="' + esc(id) + '">' + ICON.key + ' تعيين / تغيير كلمة السر</button>' +
+                '<div class="hint" style="margin-top:8px">شغالة حتى لو الطالب لسه مختارش اسم مستخدم. مفيش استعادة بالبريد، فلو نسيها غيّرها له من هنا.</div>'
+              : '<div class="card-sub">اعمل للطالب حساب باسم مستخدم وكلمة سر وادّيهم له. مفيش بريد ولا تفعيل.</div>' +
                   '<form data-form="new-account" data-id="' + esc(id) + '">' +
                     '<div class="field"><label for="ac-user">اسم المستخدم</label><input class="input" id="ac-user" name="username" dir="ltr" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="ahmed_01" required><div class="hint">حروف إنجليزية صغيرة أو أرقام أو _ ، من ٣ لـ ٢٠ حرف.</div></div>' +
                     '<div class="field"><label for="ac-pass">كلمة السر</label><input class="input" id="ac-pass" name="password" dir="ltr" autocomplete="new-password" placeholder="٦ حروف على الأقل" required></div>' +
@@ -755,7 +757,7 @@
       '<div class="hint" style="margin-bottom:10px">الطالب: ' + esc(st.full_name || '') + (acct ? ' • <b dir="ltr">' + esc(acct) + '</b>' : '') + '</div>' +
       '<form data-form="reset-pass" data-id="' + esc(id) + '">' +
         '<div class="field"><label for="rp-pass">كلمة السر الجديدة</label><input class="input" id="rp-pass" name="password" dir="ltr" autocomplete="new-password" placeholder="٦ حروف على الأقل" required>' +
-        '<div class="hint">ادّيها للطالب بعد كده. مفيش استعادة بالبريد، فالكلمة دي هي الطريق الوحيد.</div></div>' +
+        '<div class="hint">ادّيها للطالب بعد كده. ' + (acct ? 'يدخل بيها مع اسم المستخدم <b dir="ltr">' + esc(acct) + '</b>.' : 'لسه بيدخل بالبريد القديم، فالكلمة الجديدة تمشي مع البريد لحد ما يختار اسم مستخدم.') + '</div></div>' +
         '<div class="modal-actions"><button class="btn btn-primary" type="submit">حفظ</button>' +
         '<button class="btn btn-ghost" type="button" data-act="close-modal">إلغاء</button></div>' +
       '</form>';
