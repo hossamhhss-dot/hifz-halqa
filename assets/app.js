@@ -1203,7 +1203,7 @@
       }
       if (kind === 'session') {
         var sid = String(fd.get('student_id') || '');
-        var aKind = String(fd.get('a_kind') || 'none');
+        var aKind = String(fd.get('sa_kind') || 'none');
         var A = null;
         if (aKind && aKind !== 'none') {
           await ensureData();
