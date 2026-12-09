@@ -617,6 +617,7 @@
           '<button class="btn btn-ghost btn-sm" data-act="logout" title="خروج">' + ICON.logout + '</button>' +
         '</div>' +
       '</div>' +
+      '</header>' +
       '<div class="stats">' +
         '<div class="stat"><div class="k">حسابات الشيوخ</div><div class="v">' + ts.length + '</div></div>' +
         '<div class="stat"><div class="k">شغالة</div><div class="v">' + active + '</div></div>' +
