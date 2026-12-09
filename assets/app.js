@@ -847,7 +847,7 @@
         '<div class="field"><label for="x-notes">ملاحظات</label><textarea class="textarea" id="x-notes" name="notes" placeholder="اختياري"></textarea></div>' +
         '<div class="card-title" style="margin:16px 0 4px">واجب الجلسة</div>' +
         '<div class="hint" style="margin-bottom:8px">اختياري: لو عايز تحدد واجب بعد الجلسة.</div>' +
-        '<div class="field"><label for="s-a-kind">نوع الواجب</label><select class="select" id="s-a-kind" name="a_kind" data-act="a-kind">' +
+        '<div class="field"><label for="s-a-kind">نوع الواجب</label><select class="select" id="s-a-kind" name="sa_kind" data-act="a-kind">' +
           '<option value="none">بدون واجب</option><option value="quran">قرآن</option><option value="hadith">حديث</option><option value="matn">متن</option><option value="free">واجب حر (نص)</option></select></div>' +
         '<div data-sec="quran" hidden>' +
           '<div class="field"><label for="s-a-surah">السورة</label><select class="select" id="s-a-surah" name="sa_surah">' + surahOptions() + '</select></div>' +
